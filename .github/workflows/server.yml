@@ -1,0 +1,87 @@
+name: Report server (Cloudflare Worker)
+
+on:
+  push:
+    branches: [main]
+    paths: ['worker/**', '.github/workflows/server.yml']
+  pull_request:
+    paths: ['worker/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: server-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Typecheck & test
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: worker
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: worker/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
+  # main에서만. 저장소 Secrets에 CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID가 있어야 배포한다.
+  deploy:
+    name: Deploy (api.ohsangplay.com/report)
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: test
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: worker
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      # 리포트 사이트 비밀번호
+      REPORT_KEY: ${{ secrets.REPORT_KEY }}
+      # 앱별 기록 비밀번호 (각 앱 저장소의 STATS_KEY와 같은 값). 앱을 늘리면 여기와 아래 목록에 추가.
+      KEY_DANGGU: ${{ secrets.KEY_DANGGU }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: worker/package-lock.json
+      - name: Check Cloudflare settings
+        id: cf
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::warning::저장소 Secrets에 CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID가 없어 서버 배포를 건너뜁니다."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.cf.outputs.ready == 'true'
+        run: npm ci
+      - if: steps.cf.outputs.ready == 'true'
+        run: npx wrangler deploy
+      - name: Set secrets
+        if: steps.cf.outputs.ready == 'true'
+        run: |
+          for name in REPORT_KEY KEY_DANGGU; do
+            val="${!name}"
+            if [ -n "$val" ]; then printf '%s' "$val" | npx wrangler secret put "$name"; else echo "::warning::$name Secret이 없어요"; fi
+          done
+      - name: Health check
+        if: steps.cf.outputs.ready == 'true'
+        run: |
+          for i in $(seq 1 10); do
+            if curl -fsS https://api.ohsangplay.com/report/api/health; then echo; exit 0; fi
+            sleep 3
+          done
+          echo "::error::서버가 응답하지 않습니다: https://api.ohsangplay.com/report/api/health"
+          exit 1

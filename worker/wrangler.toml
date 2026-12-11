@@ -1,0 +1,27 @@
+name = "report-api"
+main = "src/index.ts"
+compatibility_date = "2026-10-01"
+
+# 서버 주소: https://api.ohsangplay.com/report (오상플레이 공용 API 도메인을 앱마다 경로로 나눠 쓴다)
+routes = [
+  { pattern = "api.ohsangplay.com/report/*", zone_name = "ohsangplay.com" },
+]
+workers_dev = true
+
+# 주식 분석 리포트 저장소: 하나만 쓴다 (무료 플랜은 SQLite 기반 클래스)
+[[durable_objects.bindings]]
+name = "STORE"
+class_name = "ReportStore"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ReportStore"]
+
+# 앱 서버 연결 (같은 Cloudflare 계정의 Worker를 바로 부른다). 앱을 늘리면 여기도 추가.
+# 앱별 기록 비밀번호는 secret KEY_<앱>으로 넣는다 (앱 서버의 STATS_KEY와 같은 값).
+[[services]]
+binding = "APP_DANGGU"
+service = "danggu-api"
+
+[vars]
+ALLOWED_ORIGINS = "https://report.ohsangplay.com,http://localhost,http://127.0.0.1"
