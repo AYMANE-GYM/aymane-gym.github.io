@@ -186,7 +186,7 @@
     let data;
     const load = async force => {
       $('#out').innerHTML = '<div class="loading">불러오는 중…</div>';
-      try { data = await loadStats(id, st.days, force); } catch (e) { if (e instanceof AuthError) return route(); $('#out').innerHTML = errorBox(e.message); return; }
+      try { data = await loadStats(id, st.days, force); } catch (e) { if (e instanceof AuthError) return route(); $('#range').textContent = '기록을 불러오지 못했어요'; $('#out').innerHTML = errorBox(e.message); return; }
       const vers = [...new Set([...data.counts.map(c => c.ver), ...data.devices.map(c => c.ver)])].sort((x, y) => y.localeCompare(x, undefined, { numeric: true }));
       $('#f-ver').innerHTML = '<option value="">모든 버전</option>' + vers.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join('');
       $('#f-ver').value = vers.includes(st.ver) ? st.ver : '';
