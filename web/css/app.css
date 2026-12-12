@@ -247,3 +247,16 @@ details summary{cursor:pointer;font-weight:700;font-size:15px}
 pre.json{font-family:var(--mono);font-size:12.5px;background:var(--panel-2);padding:12px;border-radius:10px;overflow:auto;max-height:420px;margin:10px 0 0}
 .link-box{background:var(--panel-2);border-radius:12px;padding:12px}
 .code{font-family:var(--mono);letter-spacing:.06em;font-size:15px}
+
+/* 리포트 편집기 */
+.mode-head{display:flex;justify-content:space-between;align-items:center}
+.mode-head .lbl{font-size:13px;font-weight:700;color:var(--muted)}
+.tui-box{border-radius:11px;overflow:hidden}
+.tui-box .toastui-editor-defaultUI{border-color:var(--line);border-radius:11px;font-family:var(--f)}
+.tui-box .toastui-editor-contents{font-family:var(--f);font-size:15px}
+.json-bar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+#json{min-height:420px;font-size:13.5px;white-space:pre;overflow:auto}
+.md table{border-collapse:collapse}
+.md th,.md td{border:1px solid var(--line);padding:6px 10px;white-space:normal}
+.md th{background:var(--panel-2);color:var(--fg)}
+code{font-family:var(--mono);font-size:.92em}

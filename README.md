@@ -14,6 +14,7 @@
   - 백업 화면에서 지금 백업, JSON 내려받기, 주식 리포트 복원(지금 있는 것은 두고 백업 내용으로 되살리기).
 - 주식 리포트 원본은 **홈페이지 서버** `ohsangplay-site-api` (ohsangplay/ohsangplay.github.io 저장소 `server/`, api.ohsangplay.com/site)의 reports `kind=stock`, `key=YYYY-MM-DD`에 있다. 내용은 자유로운 JSON.
   - 리포트 서버가 서비스 바인딩(`SITE`)으로 부른다. 그 서버는 비밀번호 대신 메일 승인 토큰을 쓰므로, 백업 화면의 **연결하기** → 메일에서 확인 코드를 보고 허용 → 90일 연결. 토큰은 리포트 서버(AuthStore)에 보관.
+  - 쓰기·고치기: 본문은 Toast UI Editor(표·목록, 마크다운/위지윅, `web/vendor/toastui`에 한국어판을 묶어 둠), 또는 **JSON** 탭에서 리포트 전체를 고치거나 `.json` 파일을 올린다.
   - 화면은 `title`·`summary`·본문(`body`/`markdown`/`content` 등)·`tickers`·`mood`를 골라 보여 주고, 나머지 칸은 표·목록으로 그대로 보여 준다. 수정은 그 칸들만 PATCH로 합친다 (다른 칸은 그대로).
 - 앱 서버(예: 당구 `danggu-api`)는 지금처럼 자기 기록을 자기가 갖는다. 리포트 서버는 읽기만 한다.
 

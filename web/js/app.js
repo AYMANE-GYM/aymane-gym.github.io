@@ -346,58 +346,136 @@
     });
   }
 
+  // 편집기(Toast UI Editor)는 리포트를 쓸 때만 불러온다 (용량이 커서)
+  let editorLib = null;
+  function loadEditorLib() {
+    if (editorLib) return editorLib;
+    const css = href => new Promise(res => { const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = href; l.onload = res; l.onerror = res; document.head.append(l); });
+    editorLib = Promise.all([
+      css('vendor/toastui/toastui-editor.min.css'), css('vendor/toastui/toastui-editor-dark.min.css'),
+      new Promise((res, rej) => { const sc = document.createElement('script'); sc.src = 'vendor/toastui/toastui-editor-ko.min.js'; sc.onload = res; sc.onerror = () => rej(new Error('편집기를 불러오지 못했어요')); document.head.append(sc); }),
+    ]).then(() => window.toastui.Editor);
+    editorLib.catch(() => { editorLib = null; });
+    return editorLib;
+  }
+  const isDark = () => window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches;
+  const isNarrow = () => window.innerWidth < 760;
+
   async function pageEdit(key) {
-    let r = { key: kstToday(), title: '', summary: '', tickers: [], mood: '', body: '', bodyKey: null, data: {} };
+    let r = { key: kstToday(), title: '', summary: '', tickers: [], mood: '', body: '', bodyKey: null, data: {}, extra: {} };
     if (key) { loading(); try { r = norm(await api(`/api/stocks/${encodeURIComponent(key)}`)); } catch (e) { if (e instanceof AuthError) return route(); view.innerHTML = stockError(e.message); return; }
-      if (r.title === `${keyLabel(r.key)} 리포트` && !r.data.title) r.title = ''; }
+      if (!r.data.title) r.title = ''; }
     const back = key ? `#/stocks/${encodeURIComponent(key)}` : '#/stocks';
-    const otherCount = Object.keys(r.extra || {}).length;
     view.innerHTML = `
       <div><a class="back" href="${back}">‹ ${key ? '리포트' : '주식 리포트'}</a><div class="page-head"><h1>${key ? '리포트 수정' : '새 리포트'}</h1></div></div>
       <form class="card" id="ef" novalidate style="display:flex;flex-direction:column;gap:14px">
         <div class="row2">
           <label class="field"><span>날짜 ${key ? '<small>(바꿀 수 없어요)</small>' : ''}</span><input class="input" type="${key && !isDayKey(r.key) ? 'text' : 'date'}" name="day" value="${esc(r.key)}" ${key ? 'disabled' : 'required'}></label>
-          <label class="field"><span>종목 <small>쉼표로 나눠요</small></span><input class="input" name="tickers" value="${esc(r.tickers.join(', '))}" placeholder="SPYM, QQQM, CPNG" autocapitalize="characters" autocomplete="off"></label>
+          <label class="field fm"><span>종목 <small>쉼표로 나눠요</small></span><input class="input" name="tickers" value="${esc(r.tickers.join(', '))}" placeholder="SPYM, QQQM, CPNG" autocapitalize="characters" autocomplete="off"></label>
         </div>
-        <label class="field"><span>제목</span><input class="input" name="title" value="${esc(r.title)}" maxlength="200" required placeholder="예: 12월 12일 아침 브리핑 정리"></label>
-        <div class="field"><span>흐름</span><div class="seg" role="radiogroup" aria-label="흐름">${[['', '없음'], ['up', '상승'], ['flat', '보합'], ['down', '하락']].map(([v, l]) => `<label><input type="radio" name="mood" value="${v}" ${r.mood === v ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div></div>
-        <label class="field"><span>한 줄 요약</span><input class="input" name="summary" value="${esc(r.summary)}" maxlength="400" placeholder="오늘 꼭 알아야 할 한 가지"></label>
-        <div class="field"><div style="display:flex;justify-content:space-between;align-items:center"><span style="font-size:13px;font-weight:700;color:var(--muted)">본문 <small>마크다운</small></span>
-          <div class="tabs" role="tablist"><button type="button" class="on" data-tab="w" role="tab" aria-selected="true">작성</button><button type="button" data-tab="p" role="tab" aria-selected="false">미리보기</button></div></div>
-          <textarea class="textarea" name="body" aria-label="본문" placeholder="## 시장 요약&#10;- ...">${esc(r.body)}</textarea>
-          <div class="md card" id="pv" hidden></div></div>
-        ${otherCount ? `<p class="note">이 리포트에는 여기서 고치지 않는 칸이 ${otherCount}개 더 있어요 (표·목록 등). 저장해도 그대로 남아요.</p>` : ''}
+        <label class="field fm"><span>제목</span><input class="input" name="title" value="${esc(r.title)}" maxlength="200" placeholder="예: 12월 12일 아침 브리핑 정리"></label>
+        <div class="field fm"><span>흐름</span><div class="seg" role="radiogroup" aria-label="흐름">${[['', '없음'], ['up', '상승'], ['flat', '보합'], ['down', '하락']].map(([v, l]) => `<label><input type="radio" name="mood" value="${v}" ${r.mood === v ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div></div>
+        <label class="field fm"><span>한 줄 요약</span><input class="input" name="summary" value="${esc(r.summary)}" maxlength="400" placeholder="오늘 꼭 알아야 할 한 가지"></label>
+        <div class="field">
+          <div class="mode-head"><span class="lbl">내용</span>
+            <div class="tabs" role="tablist" aria-label="편집 방식"><button type="button" class="on" data-mode="md" role="tab" aria-selected="true">편집기</button><button type="button" data-mode="json" role="tab" aria-selected="false">JSON</button></div></div>
+          <div id="mdWrap"><div id="mdEditor" class="tui-box"><div class="loading">편집기 불러오는 중…</div></div>
+            <p class="note">툴바의 표 버튼으로 표를 넣을 수 있어요. 아래 탭에서 마크다운·위지윅을 바꿀 수 있어요.</p></div>
+          <div id="jsonWrap" hidden>
+            <div class="json-bar"><label class="btn sm"><input type="file" id="jsonFile" accept=".json,application/json" hidden>JSON 파일 불러오기</label><button class="btn sm" type="button" id="jsonFmt">줄 맞추기</button></div>
+            <textarea class="textarea" id="json" spellcheck="false" aria-label="리포트 JSON"></textarea>
+            <p class="note">리포트 전체를 JSON으로 고쳐요. 표는 <code>"items": [{"ticker": "SPYM", "close": 1}]</code>처럼 객체 배열로 넣으면 보기 화면에서 표로 나와요. <code>title</code>·<code>summary</code>·<code>body</code>(마크다운)·<code>tickers</code>·<code>mood</code>(up/flat/down)는 위 칸과 같은 값이에요.</p>
+          </div>
+        </div>
         <p class="err" id="eerr" hidden></p>
         <div class="sticky-save"><a class="btn" href="${back}">취소</a><button class="btn primary" type="submit" id="save">저장</button></div>
       </form>`;
-    const f = $('#ef');
-    $$('.tabs button', f).forEach(b => b.addEventListener('click', () => {
-      const p = b.dataset.tab === 'p';
-      $$('.tabs button', f).forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-selected', x === b); });
-      f.body.hidden = p; $('#pv').hidden = !p; if (p) $('#pv').innerHTML = f.body.value.trim() ? renderMd(f.body.value) : '<p class="empty">본문이 없어요.</p>';
-    }));
-    f.addEventListener('submit', async e => {
-      e.preventDefault();
-      const title = f.title.value.trim();
-      if (!title) { $('#eerr').textContent = '제목을 넣어 주세요'; $('#eerr').hidden = false; f.title.focus(); return; }
+    const f = $('#ef'), err = m => { $('#eerr').textContent = m; $('#eerr').hidden = !m; };
+    let mode = 'md', editor = null, base = JSON.parse(JSON.stringify(r.data || {})), bodyKey = r.bodyKey || 'body';
+
+    try {
+      const Editor = await loadEditorLib();
+      if (!view.contains($('#mdEditor'))) return;
+      $('#mdEditor').innerHTML = '';
+      editor = new Editor({
+        el: $('#mdEditor'), height: isNarrow() ? '58vh' : '520px', minHeight: '320px', language: 'ko-KR', usageStatistics: false,
+        initialEditType: 'wysiwyg', previewStyle: isNarrow() ? 'tab' : 'vertical', initialValue: r.body || '', theme: isDark() ? 'dark' : 'light',
+        placeholder: '본문을 써 주세요. 표, 목록, 굵게 등을 툴바에서 넣을 수 있어요.',
+        toolbarItems: isNarrow() ? [['heading', 'bold', 'table'], ['ul', 'ol'], ['italic', 'task', 'link', 'hr'], ['code', 'codeblock']]
+          : [['heading', 'bold', 'italic', 'strike'], ['hr', 'quote'], ['ul', 'ol', 'task', 'indent', 'outdent'], ['table', 'link'], ['code', 'codeblock']],
+      });
+    } catch (e) {
+      // 편집기를 못 불러와도 쓸 수는 있게 그냥 글상자로
+      $('#mdEditor').innerHTML = `<textarea class="textarea" id="mdPlain" aria-label="본문">${esc(r.body || '')}</textarea><p class="note">${esc(e.message)} — 마크다운으로 직접 써 주세요.</p>`;
+    }
+    const getMd = () => editor ? editor.getMarkdown() : ($('#mdPlain') ? $('#mdPlain').value : '');
+    const setMd = v => editor ? editor.setMarkdown(v || '', false) : ($('#mdPlain') && ($('#mdPlain').value = v || ''));
+
+    /** 위 칸과 편집기 내용을 원래 데이터에 합친 전체 JSON */
+    const buildData = () => {
+      const d = JSON.parse(JSON.stringify(base));
+      const set = (k, v) => { if (v === '' || v == null || (Array.isArray(v) && !v.length)) delete d[k]; else d[k] = v; };
+      set('title', f.title.value.trim()); set('summary', f.summary.value.trim()); set('mood', f.mood.value);
       const tickers = [...new Set(f.tickers.value.split(/[,\s]+/).map(t => t.trim().toUpperCase()).filter(Boolean))];
-      const bodyKey = r.bodyKey || 'body';
-      const fields = { title, summary: f.summary.value.trim(), mood: f.mood.value, [bodyKey]: f.body.value.replace(/\s+$/, '') };
-      // 이미 있던 리포트: 고친 칸만 합친다 (빈 칸은 지움). 자동으로 들어간 종목 목록(items 등)에서 뽑은 종목은 따로 저장하지 않는다.
-      const hadTickers = Array.isArray(r.data.tickers) || typeof r.data.tickers === 'string';
-      if (tickers.length || hadTickers) fields.tickers = tickers.length ? tickers : null;
-      if (key && !hadTickers && tickers.join(',') === r.tickers.join(',')) delete fields.tickers;
-      for (const k of Object.keys(fields)) if (fields[k] === '') fields[k] = key ? null : undefined;
+      const derived = !(Array.isArray(base.tickers) || typeof base.tickers === 'string') && tickers.join(',') === r.tickers.join(',');
+      if (!derived) set('tickers', tickers);
+      set(bodyKey, getMd().replace(/\s+$/, ''));
+      return d;
+    };
+    const applyData = d => {
+      base = d; const n = norm({ key: r.key, data: d }); bodyKey = n.bodyKey || 'body'; r = { ...r, tickers: n.tickers };
+      f.title.value = d.title || ''; f.summary.value = n.summary; f.tickers.value = n.tickers.join(', ');
+      $$('input[name=mood]', f).forEach(x => { x.checked = x.value === n.mood; }); setMd(n.body);
+    };
+    const parseJson = () => {
+      let d; try { d = JSON.parse($('#json').value || '{}'); } catch (e) { throw new Error(`JSON 형식이 올바르지 않아요: ${e.message}`); }
+      if (d && typeof d === 'object' && !Array.isArray(d) && d.data && typeof d.data === 'object' && typeof d.key === 'string') d = d.data; // API·백업에서 받은 모양
+      if (!d || typeof d !== 'object' || Array.isArray(d)) throw new Error('리포트 하나는 JSON 객체({ … })여야 해요');
+      return d;
+    };
+    const setMode = m => {
+      if (m === mode) return;
+      if (m === 'json') $('#json').value = JSON.stringify(buildData(), null, 2);
+      else { try { applyData(parseJson()); } catch (e) { err(e.message); return; } }
+      mode = m; err('');
+      $$('[data-mode]', f).forEach(x => { x.classList.toggle('on', x.dataset.mode === m); x.setAttribute('aria-selected', x.dataset.mode === m); });
+      $('#mdWrap').hidden = m !== 'md'; $('#jsonWrap').hidden = m !== 'json';
+      $$('.fm', f).forEach(x => { x.hidden = m === 'json'; });
+    };
+    $$('[data-mode]', f).forEach(b => b.addEventListener('click', () => setMode(b.dataset.mode)));
+    $('#jsonFmt').addEventListener('click', () => { try { $('#json').value = JSON.stringify(parseJson(), null, 2); err(''); } catch (e) { err(e.message); } });
+    $('#jsonFile').addEventListener('change', async e => {
+      const file = e.target.files[0]; e.target.value = ''; if (!file) return;
+      if (file.size > 1024 * 1024) return err('1MB까지 올릴 수 있어요');
+      let d; try { d = JSON.parse(await file.text()); } catch (x) { return err(`JSON 파일이 아니에요: ${x.message}`); }
+      if (!key && d && typeof d.key === 'string' && isDayKey(d.key)) f.day.value = d.key;
+      if (d && typeof d === 'object' && !Array.isArray(d) && d.data && typeof d.data === 'object' && typeof d.key === 'string') d = d.data;
+      $('#json').value = JSON.stringify(d, null, 2);
+      try { parseJson(); err(''); toast('파일 내용을 불러왔어요. 확인하고 저장해 주세요'); } catch (x) { err(x.message); }
+    });
+
+    f.addEventListener('submit', async e => {
+      e.preventDefault(); err('');
       const day = key ? r.key : f.day.value;
-      if (!key && !isDayKey(day)) { $('#eerr').textContent = '날짜를 골라 주세요'; $('#eerr').hidden = false; return; }
-      $('#save').disabled = true; $('#eerr').hidden = true;
+      if (!key && !isDayKey(day)) return err('날짜를 골라 주세요');
+      let data; try { data = mode === 'json' ? parseJson() : buildData(); } catch (x) { return err(x.message); }
+      if (!data.title || !String(data.title).trim()) { if (mode === 'md') { f.title.focus(); } return err('제목을 넣어 주세요'); }
+      $('#save').disabled = true;
       try {
-        if (key) await api(`/api/stocks/${encodeURIComponent(day)}`, { method: 'PATCH', body: fields });
-        else await api(`/api/stocks/${encodeURIComponent(day)}?new=1`, { method: 'PUT', body: JSON.parse(JSON.stringify(fields)) });
+        if (!key) await api(`/api/stocks/${encodeURIComponent(day)}?new=1`, { method: 'PUT', body: data });
+        else if (mode === 'json') await api(`/api/stocks/${encodeURIComponent(day)}`, { method: 'PUT', body: data });
+        else {
+          // 편집기에서 고친 칸만 합친다 (그 사이 다른 곳에서 바뀐 다른 칸은 건드리지 않게)
+          const patch = {}; for (const k of new Set([...Object.keys(data), 'title', 'summary', 'mood', 'tickers', bodyKey])) {
+            const now = data[k] === undefined ? null : data[k];
+            if (JSON.stringify(now) !== JSON.stringify(r.data[k] === undefined ? null : r.data[k])) patch[k] = now;
+          }
+          if (Object.keys(patch).length) await api(`/api/stocks/${encodeURIComponent(day)}`, { method: 'PATCH', body: patch });
+        }
         toast('저장했어요'); location.hash = `#/stocks/${encodeURIComponent(day)}`;
-      } catch (err) {
-        if (err instanceof AuthError) return route();
-        $('#eerr').textContent = err.message; $('#eerr').hidden = false; $('#save').disabled = false;
+      } catch (x) {
+        if (x instanceof AuthError) return route();
+        err(x.message); $('#save').disabled = false;
       }
     });
     if (!key) f.title.focus({ preventScroll: true });
