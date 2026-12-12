@@ -4,7 +4,9 @@
 
 - `web/` — 화면 (GitHub Pages, report.ohsangplay.com). 빌드 없음.
 - `worker/` — **리포트 서버** `report-api` (api.ohsangplay.com/report). 데이터 원본은 갖지 않는다.
-  - 비밀번호(`REPORT_KEY`) 하나로 각 서버의 데이터를 받아 화면에 보여 준다 (서비스 바인딩).
+  - 로그인은 **메일 허용**: 사이트에서 요청 → `LOGIN_EMAIL`로 허용 메일 → 메일 링크에서 [허용]을 누르면 그 기기가 로그인 (60일). 링크를 여는 것만으로는 허용되지 않는다. 메일은 Cloudflare Email Routing(`send_email`)으로 보낸다.
+  - `REPORT_KEY`는 비상용·프로그램용 비밀번호 (화면에서는 "비밀번호로 들어가기").
+  - 각 서버의 데이터를 받아 화면에 보여 준다 (서비스 바인딩).
   - 매일 새벽 4시(한국 시간)에 백업을 받아 자기 저장소에 둔다.
     - 앱 기록: 날짜별로 계속 보관 (처음엔 앱 서버가 주는 90일, 그 뒤로 매일 최근 3일 다시 받기). 이미 내용이 있는 날을 빈 내용으로 덮지 않는다.
     - 주식 리포트: 전체를 하루 한 벌, 최근 90벌.
@@ -21,13 +23,28 @@
 | 이름 | 값 |
 |---|---|
 | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | 다른 앱 저장소와 같은 값 |
-| `REPORT_KEY` | 리포트 사이트 비밀번호 |
+| `REPORT_KEY` | 비상용·프로그램용 비밀번호 |
+| `LOGIN_EMAIL` | 로그인 허용 메일을 받을 주소 (Email Routing 대상 주소로 인증해 둔 것) |
 | `STOCK_KEY` | 주식 리포트 비밀번호 (공용 서버와 리포트 서버에 같이 들어간다) |
 | `KEY_DANGGU` | 오늘도 당구 저장소의 `STATS_KEY`와 같은 값 |
 
 배포 순서: 오상플레이 공용 서버 → 리포트 서버 (workflow가 알아서 한다).
 
-## 리포트 서버 API (모두 `Authorization: Bearer <REPORT_KEY>`)
+## 메일 보내기 준비 (Cloudflare)
+
+1. ohsangplay.com → Email → Email Routing 켜기 (MX·SPF 레코드가 추가된다)
+2. Destination addresses에 `LOGIN_EMAIL` 주소를 넣고 받은 메일에서 인증
+3. 보내는 주소는 `report@ohsangplay.com` (`worker/wrangler.toml`의 `MAIL_FROM`)
+
+## 리포트 서버 API (로그인한 기기 토큰 또는 `REPORT_KEY`를 `Authorization: Bearer`로)
+
+| 요청 | 설명 |
+|---|---|
+| `POST /api/login/request` | 로그인 요청 메일 보내기 (로그인 전) → `{ id, poll }` |
+| `GET /api/login/status?id=&poll=` | 허용됐는지 묻기 → 허용되면 `{ status: 'approved', token }` |
+| `POST /api/logout` | 이 기기 로그아웃 |
+| `GET /api/sessions`, `DELETE /api/sessions/:id`, `POST /api/sessions/revoke-others` | 로그인한 기기 |
+
 
 | 요청 | 설명 |
 |---|---|
@@ -67,7 +84,7 @@
 
 ```
 cd ohsangplay-worker && printf 'STOCK_KEY=s\n' > .dev.vars && npx wrangler dev --port 8789
-cd worker && printf 'REPORT_KEY=test\nSTOCK_KEY=s\n' > .dev.vars && npx wrangler dev --port 8787 --test-scheduled
+cd worker && printf 'REPORT_KEY=test\nSTOCK_KEY=s\nLOGIN_EMAIL=me@example.com\nMAIL_DEV=1\nPUBLIC_API=http://127.0.0.1:8787/report\n' > .dev.vars && npx wrangler dev --port 8787 --test-scheduled
 cd web && python3 -m http.server 8080
-# http://127.0.0.1:8080/?api=http://127.0.0.1:8787/report
+# http://127.0.0.1:8080/?api=http://127.0.0.1:8787/report  (MAIL_DEV=1이면 허용 링크가 wrangler 로그에 찍힌다)
 ```

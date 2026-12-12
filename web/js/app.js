@@ -357,11 +357,27 @@
           <section class="card"><h2>앱 기록 <small>날짜별로 계속 보관</small></h2><p class="note">앱 서버가 응답하지 않으면 앱 분석 화면에 이 백업이 대신 나와요.</p>${appRows}</section>
           <section class="card"><h2>주식 리포트 <small>하루 한 벌 · 최근 90일</small></h2><p class="note">복원하면 백업에 있는 리포트를 되살려요. 그 뒤에 쓴 리포트는 그대로 두고, 같은 리포트는 백업 내용으로 바꿔요.</p>${snapRows}</section>
         </div>
-        <section class="card" style="margin-top:12px"><h2>최근 실행</h2>${runRows}</section>`;
+        <section class="card" style="margin-top:12px"><h2>최근 실행</h2>${runRows}</section>
+        <section class="card" style="margin-top:12px" id="devs"><h2>로그인한 기기 <small>메일로 허용한 기기 · 60일 유지</small></h2><div class="loading">불러오는 중…</div></section>`;
+      loadDevices();
+    };
+    const loadDevices = async () => {
+      let j; try { j = await api('/api/sessions'); } catch (e) { if (e instanceof AuthError) return route(); return; }
+      const box = $('#devs'); if (!box) return;
+      const rows = j.sessions.map(d => `<div class="b-row"><div class="meta"><b>${esc(d.device || '기기')}${d.current ? ' <span class="tag">지금 이 기기</span>' : ''}</b><span class="note">${esc(d.place || '지역 모름')} · 로그인 ${timeText(d.created)} · 최근 ${timeText(d.lastUsed)}</span></div>${d.current ? '' : `<button class="btn sm danger" type="button" data-revoke="${esc(d.id)}">로그아웃</button>`}</div>`).join('');
+      box.innerHTML = `<h2>로그인한 기기 <small>메일로 허용한 기기 · 60일 유지</small></h2>${rows || '<p class="empty">없어요</p>'}${j.sessions.some(d => !d.current) ? '<button class="btn sm danger" type="button" id="revokeOthers" style="margin-top:10px">이 기기 빼고 모두 로그아웃</button>' : ''}`;
     };
     $('#bOut').addEventListener('click', async e => {
       const b = e.target.closest('button'); if (!b) return;
       try {
+        if (b.dataset.revoke) {
+          if (!confirm('이 기기를 로그아웃할까요?')) return;
+          await api(`/api/sessions/${encodeURIComponent(b.dataset.revoke)}`, { method: 'DELETE' }); toast('로그아웃했어요'); return loadDevices();
+        }
+        if (b.id === 'revokeOthers') {
+          if (!confirm('이 기기 말고 모든 기기를 로그아웃할까요?')) return;
+          const r = await api('/api/sessions/revoke-others', { method: 'POST', body: {} }); toast(`${fmt(r.count)}대 로그아웃했어요`); return loadDevices();
+        }
         if (b.dataset.dlApp) await downloadJson(`/api/backups/apps/${b.dataset.dlApp}`, `${b.dataset.dlApp}-backup-${kstToday()}.json`);
         else if (b.dataset.dlSnap) await downloadJson(`/api/backups/stocks/${b.dataset.dlSnap}`, `stocks-backup-${b.dataset.dlSnap}.json`);
         else if (b.dataset.restore) {
@@ -381,21 +397,80 @@
     await load();
   }
 
-  // ---------- 로그인 ----------
+  // ---------- 로그인 (메일로 허용) ----------
+  const PENDING = 'report.loginPending';
+  let pollTimer = null;
+  const stopPoll = () => { clearTimeout(pollTimer); pollTimer = null; };
+  const getPending = () => { try { return JSON.parse(sessionStorage.getItem(PENDING) || 'null'); } catch (e) { return null; } };
+  const setPending = v => { try { v ? sessionStorage.setItem(PENDING, JSON.stringify(v)) : sessionStorage.removeItem(PENDING); } catch (e) {} };
+  async function publicApi(path, opts = {}) {
+    let r; try { r = await fetch(API + path, opts); } catch (e) { throw new Error('서버에 연결하지 못했어요. 잠시 뒤 다시 시도해 주세요.'); }
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || `잠시 뒤 다시 시도해 주세요 (${r.status})`);
+    return j;
+  }
+
   function pageLogin(msg) {
-    showNav(false);
-    view.innerHTML = `<div class="card login"><h1>오상플레이 리포트</h1><p class="note">비밀번호를 넣어 주세요. 이 기기에만 기억해요.</p>
-      <form id="lf"><input class="input" id="key" type="password" autocomplete="current-password" aria-label="비밀번호" placeholder="비밀번호" required>
-      <button class="btn primary" type="submit">들어가기</button></form>${msg ? `<p class="err">${esc(msg)}</p>` : ''}</div>`;
+    showNav(false); stopPoll();
+    const p = getPending();
+    if (p && p.until > Date.now()) return pageWaiting(p);
+    setPending(null);
+    view.innerHTML = `<div class="card login"><h1>오상플레이 리포트</h1>
+      <p class="note">로그인 요청을 보내면 등록된 메일로 허용 메일이 가요. 메일에서 <b>허용</b>을 누르면 이 기기가 바로 들어가요.</p>
+      <button class="btn primary" type="button" id="reqBtn">로그인 요청 메일 보내기</button>
+      ${msg ? `<p class="err">${esc(msg)}</p>` : ''}
+      <button class="link small" type="button" id="useKey">비밀번호로 들어가기</button>
+      <form id="lf" hidden><input class="input" id="key" type="password" autocomplete="current-password" aria-label="비밀번호" placeholder="비밀번호">
+      <button class="btn" type="submit">들어가기</button></form></div>`;
+    $('#reqBtn').addEventListener('click', async () => {
+      const b = $('#reqBtn'); b.disabled = true; b.textContent = '보내는 중…';
+      try {
+        const j = await publicApi('/api/login/request', { method: 'POST' });
+        const p = { id: j.id, poll: j.poll, email: j.email, until: Date.now() + j.expiresIn * 1000 };
+        setPending(p); pageWaiting(p);
+      } catch (e) { pageLogin(e.message); }
+    });
+    $('#useKey').addEventListener('click', () => { $('#lf').hidden = false; $('#useKey').hidden = true; $('#key').focus(); });
     $('#lf').addEventListener('submit', async e => {
       e.preventDefault(); const v = $('#key').value.trim(); if (!v) return;
       setKey(v);
       try { await api('/api/me'); route(); } catch (err) { pageLogin(err.message); }
     });
-    $('#key').focus();
   }
+
+  function pageWaiting(p) {
+    showNav(false); stopPoll();
+    view.innerHTML = `<div class="card login"><h1>메일을 확인해 주세요</h1>
+      <p class="note"><b>${esc(p.email)}</b>로 로그인 허용 메일을 보냈어요. 메일에서 <b>허용</b>을 누르면 이 화면이 저절로 넘어가요.</p>
+      <div class="wait"><span class="spin" aria-hidden="true"></span><span id="left">기다리는 중…</span></div>
+      <p class="note">메일이 안 보이면 스팸함도 확인해 주세요.</p>
+      <div style="display:flex;gap:8px"><button class="btn" type="button" id="cancel">취소</button><button class="btn" type="button" id="again">다시 보내기</button></div></div>`;
+    const done = msg => { stopPoll(); setPending(null); pageLogin(msg); };
+    $('#cancel').addEventListener('click', () => done());
+    $('#again').addEventListener('click', () => { setPending(null); pageLogin(); $('#reqBtn') && $('#reqBtn').click(); });
+    const tick = async () => {
+      const left = Math.max(0, Math.round((p.until - Date.now()) / 1000));
+      if (!left) return done('10분이 지났어요. 다시 요청해 주세요.');
+      const el = $('#left'); if (el) el.textContent = `허용을 기다리는 중 · ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')} 남음`;
+      try {
+        const j = await publicApi(`/api/login/status?id=${encodeURIComponent(p.id)}&poll=${encodeURIComponent(p.poll)}`);
+        if (j.status === 'approved' && j.token) { stopPoll(); setPending(null); setKey(j.token); toast('로그인했어요'); return route(); }
+        if (j.status === 'denied') return done('메일에서 거절했어요.');
+        if (j.status === 'expired') return done('10분이 지났어요. 다시 요청해 주세요.');
+        if (j.status === 'missing') return done('요청을 찾지 못했어요. 다시 요청해 주세요.');
+      } catch (e) { /* 잠깐 끊겨도 계속 묻는다 */ }
+      if (view.contains($('#left'))) pollTimer = setTimeout(tick, 2500);
+    };
+    tick();
+  }
+  // 메일 앱에 갔다가 돌아오면 바로 다시 묻는다
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && pollTimer && getPending()) { stopPoll(); pageWaiting(getPending()); } });
+
   function showNav(on) { $('#nav').hidden = !on; $('#tabbar').hidden = !on; }
-  $('#logout').addEventListener('click', () => { setKey(''); statsCache.clear(); location.hash = '#/'; pageLogin(); });
+  $('#logout').addEventListener('click', async () => {
+    try { await api('/api/logout', { method: 'POST', body: {} }); } catch (e) { /* 이미 끝난 로그인이어도 나간다 */ }
+    setKey(''); statsCache.clear(); location.hash = '#/'; pageLogin();
+  });
 
   // ---------- 길 찾기 ----------
   let cleanups = [];

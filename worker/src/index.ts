@@ -5,19 +5,33 @@
  *   2) 매일 새벽 4시(한국 시간)에 백업을 받아 둔다. 앱 서버가 안 되면 백업으로 보여 준다.
  */
 import { BackupStore, type SnapItem } from './backup';
+import { AuthStore, sha256 } from './auth';
+import { approvePage, approveSubmit, authStore, loginStatus, requestLogin } from './login';
 import { APPS, findApp, type AppDef } from './apps';
 import { HttpError, json, readJson } from './http';
 import { withoutPrefix } from './routing';
 import { kstDay, splitByDay, type StatsData } from './days';
 
-export { BackupStore };
+export { BackupStore, AuthStore };
 
 export interface Env {
   BACKUP: DurableObjectNamespace<BackupStore>;
+  /** 메일 허용 로그인 */
+  AUTH: DurableObjectNamespace<AuthStore>;
+  /** 메일 보내기 (Cloudflare Email Routing) */
+  MAIL?: SendEmail;
+  /** 로그인 허용 메일을 받을 주소 (secret, Email Routing에서 인증한 주소) */
+  LOGIN_EMAIL?: string;
+  /** 보내는 주소 (ohsangplay.com 주소) */
+  MAIL_FROM?: string;
+  /** 메일 링크에 쓸 이 서버 공개 주소 */
+  PUBLIC_API?: string;
+  /** 1이면 메일 대신 로그에 링크를 남긴다 (내 컴퓨터에서 시험할 때) */
+  MAIL_DEV?: string;
   /** 오상플레이 공용 서버 ohsangplay-api (서비스 바인딩, 주식 리포트 원본) */
   STOCK?: Fetcher;
   ALLOWED_ORIGINS?: string;
-  /** 리포트 사이트 비밀번호 */
+  /** 비상용·프로그램용 비밀번호 (화면은 메일 허용 로그인) */
   REPORT_KEY?: string;
   /** 주식 리포트 비밀번호 (ohsangplay-api의 STOCK_KEY와 같은 값) */
   STOCK_KEY?: string;
@@ -48,15 +62,23 @@ async function digest(s: string): Promise<Uint8Array> {
   return new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)));
 }
 
-/** 비밀번호 확인 (길이와 상관없이 같은 시간) */
-export async function checkAuth(request: Request, env: Env): Promise<void> {
-  if (!env.REPORT_KEY) throw new HttpError(503, '아직 비밀번호가 설정되지 않았어요');
+export type Auth = { via: 'key' } | { via: 'session'; hash: string; id: string };
+
+/** 로그인 확인: 메일로 허용된 기기 토큰, 또는 비상용 비밀번호 */
+export async function checkAuth(request: Request, env: Env, now: number): Promise<Auth> {
   const auth = request.headers.get('Authorization') ?? '';
   const given = auth.startsWith('Bearer ') ? auth.slice(7) : '';
-  const [a, b] = await Promise.all([digest(given), digest(env.REPORT_KEY)]);
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
-  if (!given || diff !== 0) throw new HttpError(401, '비밀번호가 맞지 않아요');
+  if (!given) throw new HttpError(401, '로그인이 필요해요');
+  const hash = await sha256(given);
+  if (env.REPORT_KEY) {
+    const [a, b] = await Promise.all([digest(given), digest(env.REPORT_KEY)]);
+    let diff = 0;
+    for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+    if (diff === 0) return { via: 'key' };
+  }
+  const id = await authStore(env).checkSession(hash, now);
+  if (id) return { via: 'session', hash, id };
+  throw new HttpError(401, '로그인이 끝났어요. 다시 로그인해 주세요');
 }
 
 const backup = (env: Env) => env.BACKUP.get(env.BACKUP.idFromName('all'));
@@ -161,13 +183,33 @@ async function route(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   const path = url.pathname.replace(/\/+$/, '');
   const key = `${request.method} ${path}`;
+  const now = Date.now();
   if (key === 'GET /api/health') return json({ ok: true });
 
-  // 여기부터는 비밀번호가 필요하다
-  await checkAuth(request, env);
-  const now = Date.now();
+  // 로그인 (로그인 전에 쓰는 것)
+  if (key === 'POST /api/login/request') return requestLogin(request, env, now);
+  if (key === 'GET /api/login/status') return loginStatus(env, url, now);
+  if (key === 'GET /api/login/approve') return approvePage(env, url, now);
+  if (key === 'POST /api/login/approve') return approveSubmit(request, env, now);
 
-  if (key === 'GET /api/me') return json({ ok: true, today: kstDay(now) });
+  // 여기부터는 로그인이 필요하다
+  const me = await checkAuth(request, env, now);
+
+  if (key === 'GET /api/me') return json({ ok: true, today: kstDay(now), via: me.via });
+  if (key === 'POST /api/logout') {
+    if (me.via === 'session') await authStore(env).revokeHash(me.hash);
+    return json({ ok: true });
+  }
+  if (key === 'GET /api/sessions') {
+    const list = await authStore(env).listSessions(now);
+    return json({ sessions: list.map((x) => ({ ...x, current: me.via === 'session' && x.id === me.id })) });
+  }
+  if (key === 'POST /api/sessions/revoke-others') return json({ count: await authStore(env).revokeOthers(me.via === 'session' ? me.hash : null) });
+  const ds = /^DELETE \/api\/sessions\/([A-Za-z0-9_-]{6,20})$/.exec(key);
+  if (ds) {
+    if (!(await authStore(env).revokeId(ds[1]))) throw new HttpError(404, '없는 기기예요');
+    return new Response(null, { status: 204 });
+  }
   if (key === 'GET /api/apps') return json({ apps: APPS.map((a) => ({ id: a.id, ready: appReady(env, a) })) });
   const st = /^GET \/api\/apps\/([a-z0-9-]+)\/stats$/.exec(key);
   if (st) return appStats(env, st[1], url, now);

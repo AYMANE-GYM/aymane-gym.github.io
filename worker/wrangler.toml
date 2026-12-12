@@ -17,6 +17,19 @@ class_name = "BackupStore"
 tag = "v1"
 new_sqlite_classes = ["BackupStore"]
 
+# 메일 허용 로그인
+[[durable_objects.bindings]]
+name = "AUTH"
+class_name = "AuthStore"
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["AuthStore"]
+
+# 로그인 허용 메일 보내기 (Cloudflare Email Routing). 받는 주소는 secret LOGIN_EMAIL (Email Routing에서 인증한 주소만 가능)
+[[send_email]]
+name = "MAIL"
+
 # 매일 새벽 4시(한국 시간) 백업
 [triggers]
 crons = ["0 19 * * *"]
@@ -34,3 +47,5 @@ service = "danggu-api"
 
 [vars]
 ALLOWED_ORIGINS = "https://report.ohsangplay.com,http://localhost,http://127.0.0.1"
+PUBLIC_API = "https://api.ohsangplay.com/report"
+MAIL_FROM = "report@ohsangplay.com"
