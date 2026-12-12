@@ -29,7 +29,18 @@ describe('리포트 입력 검사', () => {
   });
   it('한국 날짜·경로', () => {
     expect(kstDay(Date.UTC(2026, 11, 1, 15, 0))).toBe('2026-12-02');
-    expect(stripPathPrefix('/report/api/stocks')).toBe('/api/stocks');
+    expect(stripPathPrefix('/stock/api/stocks')).toBe('/api/stocks');
     expect(stripPathPrefix('/api/health')).toBe('/api/health');
+  });
+});
+
+import { parseBackupItem } from '../src/validate';
+describe('복원 검사', () => {
+  it('id·시각을 그대로 살린다', () => {
+    const r = parseBackupItem({ id: 'abcdef12', day: '2026-12-01', title: 't', tickers: ['SPYM'], mood: 'up', summary: '', body: 'b', created: 1, updated: 2 }, NOW);
+    expect(r).toMatchObject({ id: 'abcdef12', created: 1, updated: 2, tickers: ['SPYM'] });
+  });
+  it('id가 이상하면 거절', () => {
+    expect(() => parseBackupItem({ id: '../x', title: 't' }, NOW)).toThrow('id');
   });
 });

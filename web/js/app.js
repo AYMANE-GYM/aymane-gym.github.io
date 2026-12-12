@@ -122,6 +122,7 @@
       const opens = data.counts.filter(c => c.ev === 'open' && c.day === today).reduce((s, c) => s + c.n, 0);
       stat = `<span class="stat">오늘 기기 <b>${fmt(dev[dev.length - 1])}</b> · 실행 <b>${fmt(opens)}</b> · 7일 기기 <b>${fmt(dev.reduce((s, v) => s + v, 0))}</b></span>`;
       spark = sparkSvg(dev);
+      if (data.backup) stat += '<span class="stat">백업 기록</span>';
     }
     return `<a class="card app-card" href="#/apps/${a.id}" data-app="${a.id}"><span class="app-icon" aria-hidden="true">${a.icon || '📱'}</span><span class="meta"><span class="name">${esc(a.name)}</span>${stat}</span>${spark}<span class="chev" aria-hidden="true">›</span></a>`;
   }
@@ -144,7 +145,8 @@
       <div class="sec-title"><h2>앱</h2><a href="#/apps">모두 보기</a></div>
       <div class="app-list" id="homeApps">${STATS_APPS.map(a => appCard(a)).join('') || '<div class="card empty">분석이 들어간 앱이 아직 없어요</div>'}</div>
       <div class="sec-title"><h2>최근 주식 리포트</h2><a href="#/stocks">모두 보기</a></div>
-      <div class="rep-list" id="homeStocks"><div class="loading">불러오는 중…</div></div>`;
+      <div class="rep-list" id="homeStocks"><div class="loading">불러오는 중…</div></div>
+      <a class="card app-card" href="#/backups"><span class="app-icon" aria-hidden="true">🗄️</span><span class="meta"><span class="name">백업</span><span class="stat">매일 새벽 4시 · 앱 기록과 주식 리포트</span></span><span class="chev" aria-hidden="true">›</span></a>`;
     const appsP = fillAppCards(view);
     try {
       const j = await api('/api/stocks?limit=3');
@@ -198,7 +200,7 @@
       const R = data.counts.filter(c => okDim(c) && (a.filters || []).every(f => !st[f.id] || f.match(c, st[f.id])));
       const devs = data.devices.filter(okDim);
       const days = dayList(data);
-      $('#range').textContent = `${dayLabel(data.from)} ~ ${dayLabel(data.to)} · 한국 시간`;
+      $('#range').textContent = `${dayLabel(data.from)} ~ ${dayLabel(data.to)} · 한국 시간${data.backup ? ' · 백업' : ''}`;
       const devBy = d => devs.filter(x => x.day === d).reduce((s, x) => s + x.n, 0);
       const devVals = days.map(devBy);
       const devSum = devVals.reduce((s, v) => s + v, 0);
@@ -208,6 +210,7 @@
       const extra = a.daily || [];
       const evs = {}; for (const c of R) { const k = c.k ? `${c.ev} · ${c.k}` : c.ev; evs[k] = (evs[k] || 0) + c.n; }
       $('#out').innerHTML = `
+        ${data.backup ? `<div class="card notice"><b>백업 기록을 보여 주고 있어요.</b> <span class="note">${esc(data.reason || '앱 서버에 연결하지 못했어요')} · 마지막 백업 ${timeText(data.savedAt)}</span></div>` : ''}
         <div class="tiles">${tiles.map(([v, l]) => `<div class="tile"><div class="v">${v}</div><div class="l">${esc(l)}</div></div>`).join('')}</div>
         <div class="card" style="margin-top:12px"><h2>날짜별 기기 수 <small>그날 한 번 이상 켠 기기</small></h2><div class="chart" id="devChart"></div></div>
         ${a.sections && a.sections.length ? `<div class="grid" style="margin-top:12px">${a.sections.map(s => `<section class="card"><h2>${esc(s.title)}${s.sub ? ` <small>${esc(s.sub)}</small>` : ''}</h2>${s.note ? `<p class="note">${esc(s.note)}</p>` : ''}${s.render(R, H)}</section>`).join('')}</div>` : ''}
@@ -326,6 +329,58 @@
     if (!id) f.title.focus({ preventScroll: true });
   }
 
+  // ---------- 화면: 백업 ----------
+  const SRC_NAME = id => id === 'stocks' ? '주식 리포트' : (APPS.find(a => a.id === id) || {}).name || id;
+  const timeText = ms => ms ? new Date(Number(ms)).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '–';
+  async function downloadJson(path, name) {
+    const r = await fetch(API + path, { headers: { Authorization: `Bearer ${getKey()}` } });
+    if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || `내려받지 못했어요 (${r.status})`); }
+    const url = URL.createObjectURL(await r.blob());
+    const a = document.createElement('a'); a.href = url; a.download = name; document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+  async function pageBackups() {
+    view.innerHTML = `<div class="page-head"><div><h1>백업</h1><div class="sub">매일 새벽 4시 자동 · 원본은 각 서버에 있어요</div></div><button class="btn primary sm" type="button" id="runNow">지금 백업</button></div><div id="bOut"><div class="loading">불러오는 중…</div></div>`;
+    const load = async () => {
+      let j; try { j = await api('/api/backups'); } catch (e) { if (e instanceof AuthError) return route(); $('#bOut').innerHTML = errorBox(e.message); return; }
+      if (!view.contains($('#bOut'))) return;
+      const appRows = STATS_APPS.map(a => {
+        const b = j.apps.find(x => x.source === a.id);
+        const ready = j.appsReady.includes(a.id);
+        return `<div class="b-row"><span class="app-icon sm" aria-hidden="true">${a.icon || '📱'}</span><div class="meta"><b>${esc(a.name)}</b><span class="note">${b ? `${fmt(b.days)}일치 · ${shortDay(b.first)} ~ ${shortDay(b.last)} · 저장 ${timeText(b.saved)}` : ready ? '아직 백업 전이에요' : '앱 서버가 연결되지 않았어요'}</span></div>${b ? `<button class="btn sm" type="button" data-dl-app="${a.id}">내려받기</button>` : ''}</div>`;
+      }).join('');
+      const snapRows = j.snaps.length ? j.snaps.slice(0, 14).map(sn => `<div class="b-row"><div class="meta"><b>${dayLabel(sn.day)}</b><span class="note">리포트 ${fmt(sn.count)}개 · 저장 ${timeText(sn.saved)}</span></div><button class="btn sm" type="button" data-dl-snap="${sn.day}">내려받기</button><button class="btn sm" type="button" data-restore="${sn.day}">복원</button></div>`).join('')
+        : `<p class="empty">${j.stockReady ? '아직 백업 전이에요' : '주식 서버가 연결되지 않았어요'}</p>`;
+      const runRows = j.runs.length ? j.runs.map(r => `<div class="b-run"><span class="${r.ok ? 'ok' : 'bad'}" aria-label="${r.ok ? '성공' : '실패'}">${r.ok ? '✓' : '✕'}</span><span>${timeText(r.at)}</span><b>${esc(SRC_NAME(r.source))}</b><span class="note">${esc(r.msg)}</span></div>`).join('') : '<p class="empty">아직 실행 기록이 없어요</p>';
+      $('#bOut').innerHTML = `
+        <div class="grid">
+          <section class="card"><h2>앱 기록 <small>날짜별로 계속 보관</small></h2><p class="note">앱 서버가 응답하지 않으면 앱 분석 화면에 이 백업이 대신 나와요.</p>${appRows}</section>
+          <section class="card"><h2>주식 리포트 <small>하루 한 벌 · 최근 90일</small></h2><p class="note">복원하면 백업에 있는 리포트를 되살려요. 그 뒤에 쓴 리포트는 그대로 두고, 같은 리포트는 백업 내용으로 바꿔요.</p>${snapRows}</section>
+        </div>
+        <section class="card" style="margin-top:12px"><h2>최근 실행</h2>${runRows}</section>`;
+    };
+    $('#bOut').addEventListener('click', async e => {
+      const b = e.target.closest('button'); if (!b) return;
+      try {
+        if (b.dataset.dlApp) await downloadJson(`/api/backups/apps/${b.dataset.dlApp}`, `${b.dataset.dlApp}-backup-${kstToday()}.json`);
+        else if (b.dataset.dlSnap) await downloadJson(`/api/backups/stocks/${b.dataset.dlSnap}`, `stocks-backup-${b.dataset.dlSnap}.json`);
+        else if (b.dataset.restore) {
+          if (!confirm(`${dayLabel(b.dataset.restore)} 백업으로 주식 리포트를 복원할까요?\n지금 있는 리포트는 그대로 두고, 같은 리포트는 백업 내용으로 바뀌어요.`)) return;
+          b.disabled = true;
+          const r = await api(`/api/backups/stocks/${b.dataset.restore}/restore`, { method: 'POST', body: { replace: false } });
+          toast(`리포트 ${fmt(r.count)}개를 복원했어요`); b.disabled = false;
+        }
+      } catch (err) { if (err instanceof AuthError) return route(); toast(err.message); b.disabled = false; }
+    });
+    $('#runNow').addEventListener('click', async () => {
+      const b = $('#runNow'); b.disabled = true; b.textContent = '백업하는 중…';
+      try { const r = await api('/api/backups/run', { method: 'POST', body: {} }); const bad = r.results.filter(x => !x.ok); toast(r.results.length ? (bad.length ? `${bad.length}곳 실패: ${bad.map(x => SRC_NAME(x.source)).join(', ')}` : '백업했어요') : '연결된 서버가 없어요'); await load(); }
+      catch (e) { if (e instanceof AuthError) return route(); toast(e.message); }
+      b.disabled = false; b.textContent = '지금 백업';
+    });
+    await load();
+  }
+
   // ---------- 로그인 ----------
   function pageLogin(msg) {
     showNav(false);
@@ -349,10 +404,10 @@
     if (!getKey()) return pageLogin();
     const h = location.hash.replace(/^#/, '') || '/';
     const parts = h.split('/').filter(Boolean).map(decodeURIComponent);
-    const tab = parts[0] === 'apps' ? 'apps' : parts[0] === 'stocks' ? 'stocks' : 'home';
+    const tab = parts[0] === 'apps' ? 'apps' : parts[0] === 'stocks' ? 'stocks' : parts[0] === 'backups' ? 'backups' : 'home';
     showNav(true);
     $$('[data-tab]').forEach(a => a.classList.toggle('on', a.dataset.tab === tab));
-    const titles = { home: '오상플레이 리포트', apps: '앱 분석 · 오상 리포트', stocks: '주식 리포트 · 오상 리포트' };
+    const titles = { home: '오상플레이 리포트', apps: '앱 분석 · 오상 리포트', stocks: '주식 리포트 · 오상 리포트', backups: '백업 · 오상 리포트' };
     document.title = titles[tab];
     window.scrollTo(0, 0);
     try {
@@ -362,6 +417,7 @@
       else if (parts[0] === 'stocks' && parts[1] && parts[2] === 'edit') await pageEdit(parts[1]);
       else if (parts[0] === 'stocks' && parts[1]) await pageStock(parts[1]);
       else if (parts[0] === 'stocks') await pageStocks();
+      else if (parts[0] === 'backups') await pageBackups();
       else await pageHome();
     } catch (e) {
       if (e instanceof AuthError) return pageLogin(e.message);

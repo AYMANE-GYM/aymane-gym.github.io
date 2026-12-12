@@ -81,3 +81,15 @@ export function parseReport(body: Record<string, unknown>, now: number, partial 
   if (has('body') || !partial) out.body = text(body.body, 60_000, '본문');
   return out;
 }
+
+/** 복원할 백업 한 줄 검사 (id·시각 포함) */
+export function parseBackupItem(raw: unknown, now: number): Report {
+  if (!raw || typeof raw !== 'object') throw new HttpError(400, '백업 형식이 올바르지 않아요');
+  const r = raw as Record<string, unknown>;
+  const id = typeof r.id === 'string' && /^[A-Za-z0-9_-]{6,20}$/.test(r.id) ? r.id : null;
+  if (!id) throw new HttpError(400, '백업에 올바르지 않은 id가 있어요');
+  const input = parseReport(r, now) as ReportInput;
+  const created = Number.isFinite(r.created) ? Number(r.created) : now;
+  const updated = Number.isFinite(r.updated) ? Number(r.updated) : created;
+  return { ...input, id, created, updated };
+}

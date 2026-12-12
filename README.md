@@ -3,10 +3,16 @@
 앱별 익명 사용 기록과 주식 분석 리포트를 한곳에서 보는 비공개 사이트. 휴대폰 먼저, 넓은 화면은 2열.
 
 - `web/` — 화면 (GitHub Pages, report.ohsangplay.com). 빌드 없음.
-- `worker/` — 서버 (Cloudflare Worker, api.ohsangplay.com/report)
-  - 비밀번호(`REPORT_KEY`)로 모든 API를 막는다.
-  - 앱 기록: 앱 서버(Worker)를 서비스 바인딩으로 불러 대신 받아 온다. 앱 기록 비밀번호는 `KEY_<앱>` secret.
-  - 주식 리포트: Durable Object(SQLite) 하나에 저장. 목록·검색·종목 거르기·보기·쓰기·고치기·지우기.
+- `worker/` — **리포트 서버** `report-api` (api.ohsangplay.com/report). 데이터 원본은 갖지 않는다.
+  - 비밀번호(`REPORT_KEY`) 하나로 각 서버의 데이터를 받아 화면에 보여 준다 (서비스 바인딩).
+  - 매일 새벽 4시(한국 시간)에 백업을 받아 자기 저장소에 둔다.
+    - 앱 기록: 날짜별로 계속 보관 (처음엔 앱 서버가 주는 90일, 그 뒤로 매일 최근 3일 다시 받기). 이미 내용이 있는 날을 빈 내용으로 덮지 않는다.
+    - 주식 리포트: 전체를 하루 한 벌, 최근 90벌.
+  - 앱 서버가 응답하지 않으면 앱 분석 화면에 백업을 대신 보여 준다.
+  - 백업 화면에서 지금 백업, JSON 내려받기, 주식 리포트 복원(지금 있는 것은 두고 백업 내용으로 되살리기).
+- `stock-worker/` — **주식 서버** `stock-api` (api.ohsangplay.com/stock). 주식 리포트 원본을 저장한다 (Durable Object SQLite).
+  - 모든 요청에 `STOCK_KEY`가 필요하다. 아침 브리핑을 자동으로 올릴 때도 여기에 바로 보내면 된다.
+- 앱 서버(예: 당구 `danggu-api`)는 지금처럼 자기 기록을 자기가 갖는다. 리포트 서버는 읽기만 한다.
 
 ## 저장소 Secrets
 
@@ -14,19 +20,29 @@
 |---|---|
 | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | 다른 앱 저장소와 같은 값 |
 | `REPORT_KEY` | 리포트 사이트 비밀번호 |
+| `STOCK_KEY` | 주식 서버 비밀번호 (두 서버에 같이 들어간다) |
 | `KEY_DANGGU` | 오늘도 당구 저장소의 `STATS_KEY`와 같은 값 |
 
-## API (모두 `Authorization: Bearer <REPORT_KEY>`)
+배포 순서: 주식 서버 → 리포트 서버 (workflow가 알아서 한다).
+
+## 리포트 서버 API (모두 `Authorization: Bearer <REPORT_KEY>`)
 
 | 요청 | 설명 |
 |---|---|
 | `GET /api/apps` | 연결된 앱 목록 |
-| `GET /api/apps/:id/stats?days=14` | 앱 기록 (1~90일) |
+| `GET /api/apps/:id/stats?days=14` | 앱 기록 (1~90일). 앱 서버가 안 되면 백업 (`backup: true`) |
+| `GET /api/backups` | 백업 현황·최근 실행 |
+| `POST /api/backups/run` | 지금 백업 |
+| `GET /api/backups/apps/:id` | 앱 기록 백업 전체 JSON |
+| `GET /api/backups/stocks/:day` | 그날 주식 리포트 백업 JSON |
+| `POST /api/backups/stocks/:day/restore` | 그날 백업으로 복원 `{ replace: false }` |
 | `GET /api/stocks?q=&ticker=&offset=&limit=` | 리포트 목록 (본문 빼고) |
 | `GET /api/stocks/:id` | 리포트 하나 |
 | `POST /api/stocks` | 쓰기 `{ day, title, tickers, mood, summary, body }` |
 | `PUT /api/stocks/:id` | 고치기 (보낸 칸만) |
 | `DELETE /api/stocks/:id` | 지우기 |
+
+`/api/stocks…`는 리포트 서버가 주식 서버로 그대로 넘긴다. 주식 서버에 바로 보낼 때는 `https://api.ohsangplay.com/stock/api/stocks…`에 `Bearer <STOCK_KEY>`. 주식 서버에만 `GET /api/stocks/export`(전체), `POST /api/stocks/import`(복원)가 더 있다.
 
 - `day`: `2026-12-11` (없으면 오늘, 한국 시간) · `tickers`: `"SPYM, QQQM"` 또는 배열 · `mood`: `up`/`flat`/`down`/`""` · `body`: 마크다운
 
@@ -48,7 +64,8 @@
 ## 내 컴퓨터에서 보기
 
 ```
-cd worker && printf 'REPORT_KEY=test\n' > .dev.vars && npx wrangler dev --port 8787
+cd stock-worker && printf 'STOCK_KEY=s\n' > .dev.vars && npx wrangler dev --port 8789
+cd worker && printf 'REPORT_KEY=test\nSTOCK_KEY=s\n' > .dev.vars && npx wrangler dev --port 8787 --test-scheduled
 cd web && python3 -m http.server 8080
 # http://127.0.0.1:8080/?api=http://127.0.0.1:8787/report
 ```

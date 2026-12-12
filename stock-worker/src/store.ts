@@ -26,7 +26,7 @@ export interface ListQuery {
 }
 
 /** 주식 분석 리포트 저장소 (하나만 쓴다) */
-export class ReportStore extends DurableObject<Env> {
+export class StockStore extends DurableObject<Env> {
   private sql: SqlStorage;
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -84,6 +84,29 @@ export class ReportStore extends DurableObject<Env> {
       n.day, n.title, n.tickers.join(','), n.mood, n.summary, n.body, now, id,
     );
     return this.get(id);
+  }
+
+  /** 백업용: 전부 (본문 포함) */
+  async exportAll(): Promise<Report[]> {
+    return this.sql.exec('SELECT * FROM stock_reports ORDER BY day, created').toArray().map((r) => toReport(r));
+  }
+
+  /**
+   * 복원: 백업의 리포트를 id 그대로 넣는다. replace면 지금 있는 것을 다 지우고 백업 내용만 남긴다.
+   */
+  async importAll(items: Report[], replace: boolean): Promise<number> {
+    this.ctx.storage.transactionSync(() => {
+      if (replace) this.sql.exec('DELETE FROM stock_reports');
+      for (const r of items) {
+        this.sql.exec(
+          `INSERT INTO stock_reports (id, day, title, tickers, mood, summary, body, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (id) DO UPDATE SET day = excluded.day, title = excluded.title, tickers = excluded.tickers, mood = excluded.mood,
+             summary = excluded.summary, body = excluded.body, created = excluded.created, updated = excluded.updated`,
+          r.id, r.day, r.title, r.tickers.join(','), r.mood, r.summary, r.body, r.created, r.updated,
+        );
+      }
+    });
+    return items.length;
   }
 
   async remove(id: string): Promise<boolean> {
