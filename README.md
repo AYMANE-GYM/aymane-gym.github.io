@@ -1,6 +1,6 @@
 # 오상플레이 리포트 (report.ohsangplay.com)
 
-앱별 익명 사용 기록과 주식 분석 리포트를 한곳에서 보는 비공개 사이트. 휴대폰 먼저, 넓은 화면은 2열.
+앱별 익명 사용 기록과 카테고리별 리포트를 한곳에서 보는 비공개 사이트. 휴대폰 먼저, 넓은 화면은 2열.
 
 - `web/` — 화면 (GitHub Pages, report.ohsangplay.com). 빌드 없음.
 - `worker/` — **리포트 서버** `report-api` (api.ohsangplay.com/report). 데이터 원본은 갖지 않는다.
@@ -51,7 +51,7 @@
 | `GET /api/backups` | 백업 현황·최근 실행 |
 | `POST /api/backups/run` | 지금 백업 |
 | `GET /api/backups/apps/:id` | 앱 기록 백업 전체 JSON |
-| `GET /api/backups/stocks/:day` | 그날 주식 리포트 백업 JSON |
+| `GET /api/backups/stocks/:day` | 그날 리포트 백업 JSON (모든 카테고리) |
 | `POST /api/backups/stocks/:day/restore` | 그날 백업으로 복원 `{ replace: false }` |
 
 `GET /api/reports`(카테고리 목록), `/api/reports/:kind`(목록, `before`·`prefix`), `/api/reports/:kind/:key`(GET·PATCH·PUT·DELETE, 새로 만들 때 `PUT ?new=1`)는 홈페이지 서버 `reports`로 넘긴다. 연결: `GET/POST/DELETE /api/site-link`, `POST /api/site-link/poll`.
