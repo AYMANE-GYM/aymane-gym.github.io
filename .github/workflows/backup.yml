@@ -1,0 +1,24 @@
+name: Daily backup
+
+# 매일 새벽 4시(한국 시간)쯤 리포트 서버에 백업을 시킨다.
+# GitHub 예약 실행은 몇 분~수십 분 늦게 돌 수 있다.
+on:
+  schedule:
+    - cron: '7 19 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    env:
+      REPORT_KEY: ${{ secrets.REPORT_KEY }}
+    steps:
+      - name: Run backup
+        run: |
+          if [ -z "$REPORT_KEY" ]; then echo "::error::REPORT_KEY Secret이 필요해요"; exit 1; fi
+          res=$(curl -fsS -X POST -H "Authorization: Bearer $REPORT_KEY" https://api.ohsangplay.com/report/api/backups/run)
+          echo "$res"
+          if echo "$res" | grep -q '"ok":false'; then echo "::warning::일부 백업이 실패했어요"; fi

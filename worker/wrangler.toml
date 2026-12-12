@@ -30,9 +30,8 @@ new_sqlite_classes = ["AuthStore"]
 [[send_email]]
 name = "MAIL"
 
-# 매일 새벽 4시(한국 시간) 백업
-[triggers]
-crons = ["0 19 * * *"]
+# 매일 백업은 Cloudflare 예약(cron) 대신 GitHub Actions(.github/workflows/backup.yml)가 부른다
+# (무료 플랜은 계정 전체 cron이 5개까지라서)
 
 # 오상플레이 공용 서버 (ohsangplay-worker 폴더, 주식 리포트 원본). 비밀번호는 secret STOCK_KEY (같은 값)
 [[services]]
