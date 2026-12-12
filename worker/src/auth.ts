@@ -15,6 +15,7 @@ export async function sha256(s: string): Promise<string> {
 }
 
 export interface LoginRequest { id: string; status: string; device: string; place: string; created: number }
+export interface SiteLink { token: string | null; expiresAt: string | null; scopes: string; reqId: string | null; reqPoll: string | null; reqCode: string | null; reqExpires: number | null }
 export interface SessionInfo { id: string; device: string; place: string; created: number; lastUsed: number; expires: number }
 
 /**
@@ -31,6 +32,31 @@ export class AuthStore extends DurableObject<Env> {
       status TEXT NOT NULL, device TEXT, place TEXT, created INTEGER NOT NULL, decided INTEGER, token TEXT)`);
     this.sql.exec(`CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY, id TEXT NOT NULL, device TEXT, place TEXT,
       created INTEGER NOT NULL, last_used INTEGER NOT NULL, expires INTEGER NOT NULL)`);
+    // 홈페이지 서버(ohsangplay-site-api) 연결: 메일로 허용받은 토큰 하나
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS site_link (id INTEGER PRIMARY KEY CHECK (id = 1), token TEXT, expires_at TEXT, scopes TEXT,
+      req_id TEXT, req_poll TEXT, req_code TEXT, req_expires INTEGER)`);
+    this.sql.exec('INSERT OR IGNORE INTO site_link (id) VALUES (1)');
+  }
+
+  async getLink(): Promise<SiteLink> {
+    const r = this.sql.exec('SELECT * FROM site_link WHERE id = 1').one();
+    return {
+      token: r.token ? String(r.token) : null, expiresAt: r.expires_at ? String(r.expires_at) : null, scopes: r.scopes ? String(r.scopes) : '',
+      reqId: r.req_id ? String(r.req_id) : null, reqPoll: r.req_poll ? String(r.req_poll) : null, reqCode: r.req_code ? String(r.req_code) : null,
+      reqExpires: r.req_expires ? Number(r.req_expires) : null,
+    };
+  }
+  async setLinkRequest(id: string, poll: string, code: string, expires: number): Promise<void> {
+    this.sql.exec('UPDATE site_link SET req_id = ?, req_poll = ?, req_code = ?, req_expires = ? WHERE id = 1', id, poll, code, expires);
+  }
+  async clearLinkRequest(): Promise<void> {
+    this.sql.exec('UPDATE site_link SET req_id = NULL, req_poll = NULL, req_code = NULL, req_expires = NULL WHERE id = 1');
+  }
+  async setLinkToken(token: string, expiresAt: string, scopes: string): Promise<void> {
+    this.sql.exec('UPDATE site_link SET token = ?, expires_at = ?, scopes = ?, req_id = NULL, req_poll = NULL, req_code = NULL, req_expires = NULL WHERE id = 1', token, expiresAt, scopes);
+  }
+  async clearLinkToken(): Promise<void> {
+    this.sql.exec('UPDATE site_link SET token = NULL, expires_at = NULL, scopes = NULL WHERE id = 1');
   }
 
   private cleanup(now: number) {

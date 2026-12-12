@@ -33,10 +33,11 @@ name = "MAIL"
 # 매일 백업은 Cloudflare 예약(cron) 대신 GitHub Actions(.github/workflows/backup.yml)가 부른다
 # (무료 플랜은 계정 전체 cron이 5개까지라서)
 
-# 오상플레이 공용 서버 (ohsangplay-worker 폴더, 주식 리포트 원본). 비밀번호는 secret STOCK_KEY (같은 값)
+# 홈페이지 서버 (ohsangplay/ohsangplay.github.io 저장소 server/). 주식 리포트 원본(kind=stock)이 있다.
+# 비밀번호 대신 메일 승인 토큰을 쓴다: 리포트 사이트 백업 화면에서 [연결] → 메일에서 확인 코드 보고 허용
 [[services]]
-binding = "STOCK"
-service = "ohsangplay-api"
+binding = "SITE"
+service = "ohsangplay-site-api"
 
 # 앱 서버 연결 (같은 Cloudflare 계정의 Worker를 바로 부른다). 앱을 늘리면 여기도 추가.
 # 앱별 기록 비밀번호는 secret KEY_<앱>으로 넣는다 (앱 서버의 STATS_KEY와 같은 값).

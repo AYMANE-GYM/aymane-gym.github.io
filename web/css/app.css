@@ -236,3 +236,14 @@ details summary{cursor:pointer;font-weight:700;font-size:15px}
 .b-run .ok{color:var(--good);font-weight:800}
 .b-run .bad{color:var(--bad);font-weight:800}
 .notice{background:var(--accent-soft);border-color:transparent;margin-bottom:12px}
+
+/* 주식 리포트 세부 내용 */
+.kv{display:grid;grid-template-columns:minmax(80px,auto) 1fr;gap:6px 14px;margin:0;font-size:14px}
+.kv dt{color:var(--muted);font-weight:600}
+.kv dd{margin:0;min-width:0;overflow-wrap:anywhere}
+.vl{margin:0;padding-left:1.2em}
+.vt td,.vt th{text-align:left}
+.vt td:first-child,.vt th:first-child{position:static}
+pre.json{font-family:var(--mono);font-size:12.5px;background:var(--panel-2);padding:12px;border-radius:10px;overflow:auto;max-height:420px;margin:10px 0 0}
+.link-box{background:var(--panel-2);border-radius:12px;padding:12px}
+.code{font-family:var(--mono);letter-spacing:.06em;font-size:15px}

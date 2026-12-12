@@ -151,7 +151,7 @@
     try {
       const j = await api('/api/stocks?limit=3');
       $('#homeStocks').innerHTML = j.items.length ? j.items.map(repCard).join('') : '<div class="card"><p class="empty">아직 리포트가 없어요.</p><a class="btn primary sm" href="#/stocks/new">첫 리포트 쓰기</a></div>';
-    } catch (e) { if (e instanceof AuthError) throw e; $('#homeStocks').innerHTML = errorBox(e.message, false); }
+    } catch (e) { if (e instanceof AuthError) throw e; $('#homeStocks').innerHTML = stockError(e.message); }
     await appsP;
   }
 
@@ -228,9 +228,60 @@
   }
 
   // ---------- 화면: 주식 리포트 ----------
-  function repCard(r) {
-    return `<a class="card rep" href="#/stocks/${encodeURIComponent(r.id)}">
-      <div class="top-l"><span>${dayLabel(r.day)}</span>${moodBadge(r.mood)}</div>
+  // 원본은 홈페이지 서버(api.ohsangplay.com/site)의 reports(kind=stock, key=날짜). 내용(data)은 자유로운 JSON이라
+  // 자주 쓰는 칸(title·summary·본문·종목·흐름)만 골라 보여 주고 나머지는 표·목록으로 그대로 보여 준다.
+  const isDayKey = k => /^\d{4}-\d{2}-\d{2}$/.test(k);
+  const keyLabel = k => isDayKey(k) ? dayLabel(k) : k;
+  const BODY_KEYS = ['body', 'markdown', 'content', 'analysis', 'report', 'text', 'note', 'notes'];
+  const KNOWN = new Set(['title', 'summary', 'mood', 'tickers', ...BODY_KEYS]);
+  function norm(row) {
+    const d = row.data && typeof row.data === 'object' && !Array.isArray(row.data) ? row.data : { value: row.data };
+    const bodyKey = BODY_KEYS.find(k => typeof d[k] === 'string' && d[k].trim()) || null;
+    let tickers = Array.isArray(d.tickers) ? d.tickers.map(String) : typeof d.tickers === 'string' ? d.tickers.split(/[,\s]+/).filter(Boolean) : [];
+    if (!tickers.length) for (const arrKey of ['items', 'stocks', 'holdings', 'positions', 'watchlist']) {
+      if (Array.isArray(d[arrKey])) { tickers = d[arrKey].map(x => x && typeof x === 'object' ? (x.ticker || x.symbol || x.name || x.code) : null).filter(Boolean).map(String); if (tickers.length) break; }
+    }
+    const extra = {}; for (const [k, v] of Object.entries(d)) if (!KNOWN.has(k)) extra[k] = v;
+    return {
+      key: row.key, data: d, created: row.created_at, updated: row.updated_at,
+      title: typeof d.title === 'string' && d.title.trim() ? d.title : `${keyLabel(row.key)} 리포트`,
+      summary: typeof d.summary === 'string' ? d.summary : '',
+      mood: MOOD[d.mood] ? d.mood : '', tickers: [...new Set(tickers)].slice(0, 12),
+      bodyKey, body: bodyKey ? d[bodyKey] : '', extra,
+    };
+  }
+  const prettyKey = k => String(k).replace(/[_-]+/g, ' ');
+  const fmtVal = v => v == null ? '–' : typeof v === 'number' ? v.toLocaleString('ko-KR', { maximumFractionDigits: 4 }) : typeof v === 'boolean' ? (v ? '예' : '아니요') : typeof v === 'object' ? JSON.stringify(v) : String(v);
+  function renderValue(v, depth = 0) {
+    if (v == null || typeof v !== 'object') {
+      const t = fmtVal(v);
+      return typeof v === 'string' && (v.includes('\n') || v.length > 120) ? `<div class="md">${renderMd(v)}</div>` : esc(t);
+    }
+    if (Array.isArray(v)) {
+      if (!v.length) return '<span class="note">비어 있어요</span>';
+      if (v.every(x => x && typeof x === 'object' && !Array.isArray(x))) {
+        const cols = [...new Set(v.flatMap(x => Object.keys(x)))].slice(0, 10);
+        return `<div class="tw"><table class="vt"><tr>${cols.map(c => `<th>${esc(prettyKey(c))}</th>`).join('')}</tr>${v.map(x => `<tr>${cols.map(c => `<td>${esc(fmtVal(x[c]))}</td>`).join('')}</tr>`).join('')}</table></div>`;
+      }
+      return `<ul class="vl">${v.map(x => `<li>${renderValue(x, depth + 1)}</li>`).join('')}</ul>`;
+    }
+    if (depth > 2) return esc(JSON.stringify(v));
+    return `<dl class="kv">${Object.entries(v).map(([k, x]) => `<dt>${esc(prettyKey(k))}</dt><dd>${renderValue(x, depth + 1)}</dd>`).join('')}</dl>`;
+  }
+  /** 남은 칸: 짧은 값은 한 카드에 모으고, 표·목록은 칸마다 따로 */
+  function extraSections(extra) {
+    const simple = {}, big = [];
+    for (const [k, v] of Object.entries(extra)) (v && typeof v === 'object' ? big : null)?.push([k, v]) ?? (simple[k] = v);
+    return (Object.keys(simple).length ? `<section class="card"><h2>세부 내용</h2>${renderValue(simple)}</section>` : '')
+      + big.map(([k, v]) => `<section class="card"><h2>${esc(prettyKey(k))}</h2>${renderValue(v, 1)}</section>`).join('');
+  }
+  const linkHint = msg => /연결/.test(msg) ? `<a class="btn primary sm" href="#/backups">백업 화면에서 연결하기</a>` : '';
+  const stockError = msg => `<div class="card"><p class="err">${esc(msg)}</p>${linkHint(msg)}</div>`;
+
+  function repCard(row) {
+    const r = norm(row);
+    return `<a class="card rep" href="#/stocks/${encodeURIComponent(r.key)}">
+      <div class="top-l"><span>${esc(keyLabel(r.key))}</span>${moodBadge(r.mood)}</div>
       <h3>${esc(r.title)}</h3>${r.summary ? `<p>${esc(r.summary)}</p>` : ''}
       ${r.tickers.length ? `<div class="tags">${r.tickers.map(t => `<span class="tag">${esc(t)}</span>`).join('')}</div>` : ''}</a>`;
   }
@@ -238,72 +289,84 @@
   async function pageStocks() {
     view.innerHTML = `
       <div class="page-head"><div><h1>주식 리포트</h1><div class="sub" id="cnt">&nbsp;</div></div><div class="head-actions"><a class="btn primary" href="#/stocks/new">＋ 새 리포트</a></div></div>
-      <form class="search" id="sForm" role="search"><input class="input" id="q" type="search" placeholder="제목·내용 검색" value="${esc(stockState.q)}" enterkeyhint="search" aria-label="검색"></form>
+      <form class="search" id="sForm" role="search"><input class="input" id="q" type="search" placeholder="불러온 리포트에서 찾기" value="${esc(stockState.q)}" enterkeyhint="search" aria-label="검색"></form>
       <div class="chips" id="tickers"></div>
       <div class="rep-list" id="list"><div class="loading">불러오는 중…</div></div>
       <div class="more"><button class="btn" type="button" id="more" hidden>더 보기</button></div>
       <a class="fab" href="#/stocks/new" aria-label="새 리포트">＋</a>`;
-    let offset = 0, items = [];
-    const load = async append => {
-      if (!append) { offset = 0; items = []; }
-      const qs = new URLSearchParams({ limit: '20', offset: String(offset) });
-      if (stockState.q) qs.set('q', stockState.q); if (stockState.ticker) qs.set('ticker', stockState.ticker);
-      let j; try { j = await api(`/api/stocks?${qs}`); } catch (e) { if (e instanceof AuthError) return route(); $('#list').innerHTML = errorBox(e.message); return; }
-      if (!view.contains($('#list'))) return;
-      items = items.concat(j.items); offset = items.length;
-      $('#cnt').textContent = `${fmt(j.total)}개${stockState.q || stockState.ticker ? ' 찾음' : ''}`;
-      $('#tickers').innerHTML = j.tickers.length ? ['', ...j.tickers].map(t => `<button type="button" class="chip ${stockState.ticker === t ? 'on' : ''}" data-t="${esc(t)}">${t ? esc(t) : '전체'}</button>`).join('') : '';
-      $('#list').innerHTML = items.length ? items.map(repCard).join('') : `<div class="card"><p class="empty">${stockState.q || stockState.ticker ? '찾는 리포트가 없어요.' : '아직 리포트가 없어요.'}</p></div>`;
-      $('#more').hidden = items.length >= j.total;
+    let rows = [], next = null;
+    const render = () => {
+      const q = stockState.q.toLowerCase();
+      const all = rows.map(norm);
+      const tick = [...new Set(all.flatMap(r => r.tickers))].sort();
+      $('#tickers').innerHTML = tick.length ? ['', ...tick].map(t => `<button type="button" class="chip ${stockState.ticker === t ? 'on' : ''}" data-t="${esc(t)}">${t ? esc(t) : '전체'}</button>`).join('') : '';
+      const shown = rows.filter((row, i) => { const r = all[i];
+        return (!stockState.ticker || r.tickers.includes(stockState.ticker)) && (!q || `${r.title} ${r.summary} ${r.body} ${r.tickers.join(' ')} ${r.key}`.toLowerCase().includes(q)); });
+      $('#cnt').textContent = `${fmt(shown.length)}개${next ? ' (더 있어요)' : ''}`;
+      $('#list').innerHTML = shown.length ? shown.map(repCard).join('') : `<div class="card"><p class="empty">${q || stockState.ticker ? '찾는 리포트가 없어요.' : '아직 리포트가 없어요.'}</p></div>`;
+      $('#more').hidden = !next;
     };
-    let t;
-    $('#q').addEventListener('input', () => { clearTimeout(t); t = setTimeout(() => { stockState.q = $('#q').value.trim(); load(); }, 300); });
-    $('#sForm').addEventListener('submit', e => { e.preventDefault(); clearTimeout(t); stockState.q = $('#q').value.trim(); $('#q').blur(); load(); });
-    $('#tickers').addEventListener('click', e => { const b = e.target.closest('[data-t]'); if (!b) return; stockState.ticker = b.dataset.t; load(); });
+    const load = async more => {
+      const qs = new URLSearchParams({ limit: '30' }); if (more && next) qs.set('before', next);
+      let j; try { j = await api(`/api/stocks?${qs}`); } catch (e) { if (e instanceof AuthError) return route(); $('#list').innerHTML = stockError(e.message); $('#cnt').textContent = ''; return; }
+      if (!view.contains($('#list'))) return;
+      rows = more ? rows.concat(j.items) : j.items; next = j.next_before; render();
+    };
+    $('#q').addEventListener('input', () => { stockState.q = $('#q').value.trim(); if (rows.length) render(); });
+    $('#sForm').addEventListener('submit', e => { e.preventDefault(); $('#q').blur(); });
+    $('#tickers').addEventListener('click', e => { const b = e.target.closest('[data-t]'); if (!b) return; stockState.ticker = b.dataset.t; render(); });
     $('#more').addEventListener('click', () => load(true));
-    await load();
+    await load(false);
   }
 
   const renderMd = s => window.DOMPurify && window.marked ? DOMPurify.sanitize(marked.parse(s || '', { gfm: true, breaks: true })) : `<p>${esc(s).replace(/\n/g, '<br>')}</p>`;
 
-  async function pageStock(id) {
+  async function pageStock(key) {
     loading();
-    let r; try { r = await api(`/api/stocks/${encodeURIComponent(id)}`); } catch (e) { if (e instanceof AuthError) return route(); view.innerHTML = `<a class="back" href="#/stocks">‹ 주식 리포트</a>${errorBox(e.message, false)}`; return; }
+    let row; try { row = await api(`/api/stocks/${encodeURIComponent(key)}`); } catch (e) { if (e instanceof AuthError) return route(); view.innerHTML = `<a class="back" href="#/stocks">‹ 주식 리포트</a>${stockError(e.message)}`; return; }
+    const r = norm(row);
+    const extraKeys = Object.keys(r.extra);
     view.innerHTML = `
       <div><a class="back" href="#/stocks">‹ 주식 리포트</a>
-      <div class="meta-line"><span>${dayLabel(r.day)}</span>${moodBadge(r.mood)}</div>
+      <div class="meta-line"><span>${esc(keyLabel(r.key))}</span>${moodBadge(r.mood)}</div>
       <div class="page-head" style="margin-top:4px"><h1>${esc(r.title)}</h1>
-        <div style="display:flex;gap:8px"><a class="btn sm" href="#/stocks/${encodeURIComponent(r.id)}/edit">수정</a><button class="btn sm danger" type="button" id="del">삭제</button></div></div>
+        <div style="display:flex;gap:8px"><a class="btn sm" href="#/stocks/${encodeURIComponent(r.key)}/edit">수정</a><button class="btn sm danger" type="button" id="del">삭제</button></div></div>
       ${r.tickers.length ? `<div class="tags">${r.tickers.map(t => `<a class="tag" href="#/stocks" data-t="${esc(t)}">${esc(t)}</a>`).join('')}</div>` : ''}</div>
       ${r.summary ? `<div class="summary-box">${esc(r.summary)}</div>` : ''}
-      <article class="card md">${r.body ? renderMd(r.body) : '<p class="empty">본문이 없어요.</p>'}</article>
+      ${r.body ? `<article class="card md">${renderMd(r.body)}</article>` : ''}
+      ${extraSections(r.extra)}
+      ${!r.body && !extraKeys.length ? '<div class="card"><p class="empty">내용이 없어요.</p></div>' : ''}
+      <details class="card"><summary>원본 JSON</summary><pre class="json">${esc(JSON.stringify(r.data, null, 2))}</pre></details>
       <p class="note">작성 ${new Date(r.created).toLocaleString('ko-KR')}${r.updated !== r.created ? ` · 수정 ${new Date(r.updated).toLocaleString('ko-KR')}` : ''}</p>`;
     $$('.tags [data-t]').forEach(a => a.addEventListener('click', () => { stockState.ticker = a.dataset.t; stockState.q = ''; }));
     $('#del').addEventListener('click', async () => {
-      if (!confirm(`"${r.title}" 리포트를 지울까요? 되돌릴 수 없어요.`)) return;
-      try { await api(`/api/stocks/${encodeURIComponent(r.id)}`, { method: 'DELETE' }); toast('지웠어요'); location.hash = '#/stocks'; }
+      if (!confirm(`"${r.title}" 리포트를 지울까요? 되돌릴 수 없어요.\n(백업이 있으면 백업 화면에서 복원할 수 있어요)`)) return;
+      try { await api(`/api/stocks/${encodeURIComponent(r.key)}`, { method: 'DELETE' }); toast('지웠어요'); location.hash = '#/stocks'; }
       catch (e) { if (e instanceof AuthError) return route(); toast(e.message); }
     });
   }
 
-  async function pageEdit(id) {
-    let r = { day: kstToday(), title: '', tickers: [], mood: '', summary: '', body: '' };
-    if (id) { loading(); try { r = await api(`/api/stocks/${encodeURIComponent(id)}`); } catch (e) { if (e instanceof AuthError) return route(); view.innerHTML = errorBox(e.message, false); return; } }
-    const back = id ? `#/stocks/${encodeURIComponent(id)}` : '#/stocks';
+  async function pageEdit(key) {
+    let r = { key: kstToday(), title: '', summary: '', tickers: [], mood: '', body: '', bodyKey: null, data: {} };
+    if (key) { loading(); try { r = norm(await api(`/api/stocks/${encodeURIComponent(key)}`)); } catch (e) { if (e instanceof AuthError) return route(); view.innerHTML = stockError(e.message); return; }
+      if (r.title === `${keyLabel(r.key)} 리포트` && !r.data.title) r.title = ''; }
+    const back = key ? `#/stocks/${encodeURIComponent(key)}` : '#/stocks';
+    const otherCount = Object.keys(r.extra || {}).length;
     view.innerHTML = `
-      <div><a class="back" href="${back}">‹ ${id ? '리포트' : '주식 리포트'}</a><div class="page-head"><h1>${id ? '리포트 수정' : '새 리포트'}</h1></div></div>
+      <div><a class="back" href="${back}">‹ ${key ? '리포트' : '주식 리포트'}</a><div class="page-head"><h1>${key ? '리포트 수정' : '새 리포트'}</h1></div></div>
       <form class="card" id="ef" novalidate style="display:flex;flex-direction:column;gap:14px">
         <div class="row2">
-          <label class="field"><span>날짜</span><input class="input" type="date" name="day" value="${esc(r.day)}" required></label>
+          <label class="field"><span>날짜 ${key ? '<small>(바꿀 수 없어요)</small>' : ''}</span><input class="input" type="${key && !isDayKey(r.key) ? 'text' : 'date'}" name="day" value="${esc(r.key)}" ${key ? 'disabled' : 'required'}></label>
           <label class="field"><span>종목 <small>쉼표로 나눠요</small></span><input class="input" name="tickers" value="${esc(r.tickers.join(', '))}" placeholder="SPYM, QQQM, CPNG" autocapitalize="characters" autocomplete="off"></label>
         </div>
-        <label class="field"><span>제목</span><input class="input" name="title" value="${esc(r.title)}" maxlength="120" required placeholder="예: 12월 11일 아침 브리핑 정리"></label>
+        <label class="field"><span>제목</span><input class="input" name="title" value="${esc(r.title)}" maxlength="200" required placeholder="예: 12월 12일 아침 브리핑 정리"></label>
         <div class="field"><span>흐름</span><div class="seg" role="radiogroup" aria-label="흐름">${[['', '없음'], ['up', '상승'], ['flat', '보합'], ['down', '하락']].map(([v, l]) => `<label><input type="radio" name="mood" value="${v}" ${r.mood === v ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div></div>
         <label class="field"><span>한 줄 요약</span><input class="input" name="summary" value="${esc(r.summary)}" maxlength="400" placeholder="오늘 꼭 알아야 할 한 가지"></label>
         <div class="field"><div style="display:flex;justify-content:space-between;align-items:center"><span style="font-size:13px;font-weight:700;color:var(--muted)">본문 <small>마크다운</small></span>
           <div class="tabs" role="tablist"><button type="button" class="on" data-tab="w" role="tab" aria-selected="true">작성</button><button type="button" data-tab="p" role="tab" aria-selected="false">미리보기</button></div></div>
-          <textarea class="textarea" name="body" aria-label="본문" placeholder="## 시장 요약&#10;- S&amp;P 500 ...&#10;&#10;## 내 종목&#10;| 종목 | 전일 | 한 줄 |&#10;|---|---|---|">${esc(r.body)}</textarea>
+          <textarea class="textarea" name="body" aria-label="본문" placeholder="## 시장 요약&#10;- ...">${esc(r.body)}</textarea>
           <div class="md card" id="pv" hidden></div></div>
+        ${otherCount ? `<p class="note">이 리포트에는 여기서 고치지 않는 칸이 ${otherCount}개 더 있어요 (표·목록 등). 저장해도 그대로 남아요.</p>` : ''}
         <p class="err" id="eerr" hidden></p>
         <div class="sticky-save"><a class="btn" href="${back}">취소</a><button class="btn primary" type="submit" id="save">저장</button></div>
       </form>`;
@@ -315,18 +378,29 @@
     }));
     f.addEventListener('submit', async e => {
       e.preventDefault();
-      const body = { day: f.day.value, title: f.title.value.trim(), tickers: f.tickers.value, mood: f.mood.value, summary: f.summary.value.trim(), body: f.body.value };
-      if (!body.title) { $('#eerr').textContent = '제목을 넣어 주세요'; $('#eerr').hidden = false; f.title.focus(); return; }
+      const title = f.title.value.trim();
+      if (!title) { $('#eerr').textContent = '제목을 넣어 주세요'; $('#eerr').hidden = false; f.title.focus(); return; }
+      const tickers = [...new Set(f.tickers.value.split(/[,\s]+/).map(t => t.trim().toUpperCase()).filter(Boolean))];
+      const bodyKey = r.bodyKey || 'body';
+      const fields = { title, summary: f.summary.value.trim(), mood: f.mood.value, [bodyKey]: f.body.value.replace(/\s+$/, '') };
+      // 이미 있던 리포트: 고친 칸만 합친다 (빈 칸은 지움). 자동으로 들어간 종목 목록(items 등)에서 뽑은 종목은 따로 저장하지 않는다.
+      const hadTickers = Array.isArray(r.data.tickers) || typeof r.data.tickers === 'string';
+      if (tickers.length || hadTickers) fields.tickers = tickers.length ? tickers : null;
+      if (key && !hadTickers && tickers.join(',') === r.tickers.join(',')) delete fields.tickers;
+      for (const k of Object.keys(fields)) if (fields[k] === '') fields[k] = key ? null : undefined;
+      const day = key ? r.key : f.day.value;
+      if (!key && !isDayKey(day)) { $('#eerr').textContent = '날짜를 골라 주세요'; $('#eerr').hidden = false; return; }
       $('#save').disabled = true; $('#eerr').hidden = true;
       try {
-        const saved = await api(id ? `/api/stocks/${encodeURIComponent(id)}` : '/api/stocks', { method: id ? 'PUT' : 'POST', body });
-        toast('저장했어요'); location.hash = `#/stocks/${encodeURIComponent(saved.id)}`;
+        if (key) await api(`/api/stocks/${encodeURIComponent(day)}`, { method: 'PATCH', body: fields });
+        else await api(`/api/stocks/${encodeURIComponent(day)}?new=1`, { method: 'PUT', body: JSON.parse(JSON.stringify(fields)) });
+        toast('저장했어요'); location.hash = `#/stocks/${encodeURIComponent(day)}`;
       } catch (err) {
         if (err instanceof AuthError) return route();
         $('#eerr').textContent = err.message; $('#eerr').hidden = false; $('#save').disabled = false;
       }
     });
-    if (!id) f.title.focus({ preventScroll: true });
+    if (!key) f.title.focus({ preventScroll: true });
   }
 
   // ---------- 화면: 백업 ----------
@@ -350,17 +424,40 @@
         return `<div class="b-row"><span class="app-icon sm" aria-hidden="true">${a.icon || '📱'}</span><div class="meta"><b>${esc(a.name)}</b><span class="note">${b ? `${fmt(b.days)}일치 · ${shortDay(b.first)} ~ ${shortDay(b.last)} · 저장 ${timeText(b.saved)}` : ready ? '아직 백업 전이에요' : '앱 서버가 연결되지 않았어요'}</span></div>${b ? `<button class="btn sm" type="button" data-dl-app="${a.id}">내려받기</button>` : ''}</div>`;
       }).join('');
       const snapRows = j.snaps.length ? j.snaps.slice(0, 14).map(sn => `<div class="b-row"><div class="meta"><b>${dayLabel(sn.day)}</b><span class="note">리포트 ${fmt(sn.count)}개 · 저장 ${timeText(sn.saved)}</span></div><button class="btn sm" type="button" data-dl-snap="${sn.day}">내려받기</button><button class="btn sm" type="button" data-restore="${sn.day}">복원</button></div>`).join('')
-        : `<p class="empty">${j.stockReady ? '아직 백업 전이에요' : '주식 리포트 서버(ohsangplay.com)가 연결되지 않았어요'}</p>`;
+        : `<p class="empty">${j.stockReady ? '아직 백업 전이에요' : '아직 연결 전이라 백업이 없어요'}</p>`;
       const runRows = j.runs.length ? j.runs.map(r => `<div class="b-run"><span class="${r.ok ? 'ok' : 'bad'}" aria-label="${r.ok ? '성공' : '실패'}">${r.ok ? '✓' : '✕'}</span><span>${timeText(r.at)}</span><b>${esc(SRC_NAME(r.source))}</b><span class="note">${esc(r.msg)}</span></div>`).join('') : '<p class="empty">아직 실행 기록이 없어요</p>';
       $('#bOut').innerHTML = `
         <div class="grid">
           <section class="card"><h2>앱 기록 <small>날짜별로 계속 보관</small></h2><p class="note">앱 서버가 응답하지 않으면 앱 분석 화면에 이 백업이 대신 나와요.</p>${appRows}</section>
-          <section class="card"><h2>주식 리포트 <small>하루 한 벌 · 최근 90일</small></h2><p class="note">복원하면 백업에 있는 리포트를 되살려요. 그 뒤에 쓴 리포트는 그대로 두고, 같은 리포트는 백업 내용으로 바꿔요.</p>${snapRows}</section>
+          <section class="card"><h2>주식 리포트 <small>원본: 홈페이지 서버 · 백업 하루 한 벌, 최근 90일</small></h2>
+            <div id="siteLink" class="link-box"><span class="note">연결 상태 확인 중…</span></div>
+            <p class="note">복원하면 백업에 있는 리포트를 그 내용으로 되돌려요. 백업 뒤에 새로 만든 리포트는 그대로 둬요.</p>${snapRows}</section>
         </div>
         <section class="card" style="margin-top:12px"><h2>최근 실행</h2>${runRows}</section>
         <section class="card" style="margin-top:12px" id="devs"><h2>로그인한 기기 <small>메일로 허용한 기기 · 60일 유지</small></h2><div class="loading">불러오는 중…</div></section>`;
-      loadDevices();
+      loadDevices(); loadLink();
     };
+    let linkTimer = null;
+    cleanups.push(() => clearTimeout(linkTimer));
+    const showLink = st => {
+      const box = $('#siteLink'); if (!box) return;
+      clearTimeout(linkTimer);
+      if (st.pending) {
+        const left = Math.max(0, Math.round((st.pending.expiresAt - Date.now()) / 1000));
+        box.innerHTML = `<div class="wait"><span class="spin" aria-hidden="true"></span><span>메일에서 허용을 기다리는 중 · ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}</span></div>
+          <p class="note">메일에 나온 확인 코드가 <b class="code">${esc(st.pending.code || '')}</b> 인지 보고 <b>허용</b>을 눌러 주세요.</p>`;
+        linkTimer = setTimeout(async () => { try { const r = await api('/api/site-link/poll', { method: 'POST', body: {} }); if (r.ended) toast(r.ended === 'denied' ? '메일에서 거절했어요' : '시간이 지났어요. 다시 연결해 주세요'); if (r.connected && !st.connected) toast('주식 리포트를 연결했어요'); showLink(r); } catch (e) { if (!(e instanceof AuthError)) linkTimer = setTimeout(() => showLink(st), 5000); } }, 5000);
+        return;
+      }
+      if (st.connected) {
+        const days = st.expiresAt ? Math.ceil((Date.parse(st.expiresAt) - Date.now()) / 86400e3) : null;
+        box.innerHTML = `<div class="b-row" style="border-top:0;padding-top:0"><div class="meta"><b>✓ 연결됨</b><span class="note">${st.expiresAt ? `${new Date(st.expiresAt).toLocaleDateString('ko-KR')}까지 (${days}일 남음)` : ''}${days != null && days <= 14 ? ' · 곧 끝나요, 다시 연결해 주세요' : ''}</span></div>
+          <button class="btn sm" type="button" data-link="request">다시 연결</button><button class="btn sm danger" type="button" data-link="unlink">끊기</button></div>`;
+      } else {
+        box.innerHTML = `<p class="note">홈페이지 서버에 있는 주식 리포트를 보려면 한 번 연결해야 해요. 누르면 허용 메일이 가고, 허용하면 90일 동안 연결돼요.</p><button class="btn primary sm" type="button" data-link="request">연결하기</button>`;
+      }
+    };
+    const loadLink = async () => { try { showLink(await api('/api/site-link')); } catch (e) { if (e instanceof AuthError) return route(); const b = $('#siteLink'); if (b) b.innerHTML = `<p class="err">${esc(e.message)}</p>`; } };
     const loadDevices = async () => {
       let j; try { j = await api('/api/sessions'); } catch (e) { if (e instanceof AuthError) return route(); return; }
       const box = $('#devs'); if (!box) return;
@@ -370,6 +467,8 @@
     $('#bOut').addEventListener('click', async e => {
       const b = e.target.closest('button'); if (!b) return;
       try {
+        if (b.dataset.link === 'request') { b.disabled = true; const r = await api('/api/site-link', { method: 'POST', body: {} }); showLink({ ...(await api('/api/site-link')), pending: r.pending }); return; }
+        if (b.dataset.link === 'unlink') { if (!confirm('주식 리포트 연결을 끊을까요? 다시 보려면 메일로 다시 허용해야 해요.')) return; await api('/api/site-link', { method: 'DELETE' }); toast('연결을 끊었어요'); return loadLink(); }
         if (b.dataset.revoke) {
           if (!confirm('이 기기를 로그아웃할까요?')) return;
           await api(`/api/sessions/${encodeURIComponent(b.dataset.revoke)}`, { method: 'DELETE' }); toast('로그아웃했어요'); return loadDevices();
@@ -381,7 +480,7 @@
         if (b.dataset.dlApp) await downloadJson(`/api/backups/apps/${b.dataset.dlApp}`, `${b.dataset.dlApp}-backup-${kstToday()}.json`);
         else if (b.dataset.dlSnap) await downloadJson(`/api/backups/stocks/${b.dataset.dlSnap}`, `stocks-backup-${b.dataset.dlSnap}.json`);
         else if (b.dataset.restore) {
-          if (!confirm(`${dayLabel(b.dataset.restore)} 백업으로 주식 리포트를 복원할까요?\n지금 있는 리포트는 그대로 두고, 같은 리포트는 백업 내용으로 바뀌어요.`)) return;
+          if (!confirm(`${dayLabel(b.dataset.restore)} 백업으로 주식 리포트를 복원할까요?\n백업에 있는 리포트는 그때 내용으로 되돌아가고, 백업 뒤에 새로 만든 리포트는 그대로 남아요.`)) return;
           b.disabled = true;
           const r = await api(`/api/backups/stocks/${b.dataset.restore}/restore`, { method: 'POST', body: { replace: false } });
           toast(`리포트 ${fmt(r.count)}개를 복원했어요`); b.disabled = false;

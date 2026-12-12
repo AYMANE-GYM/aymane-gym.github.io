@@ -1,11 +1,11 @@
-name: Servers (Cloudflare Workers)
+name: Report server (Cloudflare Worker)
 
 on:
   push:
     branches: [main]
-    paths: ['worker/**', 'ohsangplay-worker/**', '.github/workflows/server.yml']
+    paths: ['worker/**', '.github/workflows/server.yml']
   pull_request:
-    paths: ['worker/**', 'ohsangplay-worker/**']
+    paths: ['worker/**']
   workflow_dispatch:
 
 permissions:
@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        dir: [worker, ohsangplay-worker]
+        dir: [worker]
     defaults:
       run:
         working-directory: ${{ matrix.dir }}
@@ -36,49 +36,10 @@ jobs:
       - run: npm run typecheck
       - run: npm test
 
-  # 오상플레이 공용 서버를 먼저 올린다 (리포트 서버가 ohsangplay-api를 서비스 바인딩으로 부르기 때문)
-  deploy-ohsangplay:
-    name: Deploy ohsangplay-api (ohsangplay.com/api)
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    needs: test
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: ohsangplay-worker
-    env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      STOCK_KEY: ${{ secrets.STOCK_KEY }}
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: ohsangplay-worker/package-lock.json
-      - name: Check Cloudflare settings
-        run: |
-          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
-            echo "::error::저장소 Secrets에 CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID가 필요해요."; exit 1
-          fi
-      - run: npm ci
-      - run: npx wrangler deploy
-      - name: Set secrets
-        run: |
-          if [ -n "$STOCK_KEY" ]; then printf '%s' "$STOCK_KEY" | npx wrangler secret put STOCK_KEY; else echo "::warning::STOCK_KEY Secret이 없어요"; fi
-      # ohsangplay.com DNS가 프록시가 아니면 이 주소로는 안 들어와서 경고만 남긴다 (리포트 서버는 서비스 바인딩이라 상관없음)
-      - name: Health check
-        run: |
-          for i in $(seq 1 5); do
-            if curl -fsS https://ohsangplay.com/api/health; then echo; exit 0; fi
-            sleep 3
-          done
-          echo "::warning::https://ohsangplay.com/api/health 가 응답하지 않아요. Cloudflare DNS에서 ohsangplay.com 레코드를 프록시(주황 구름)로 켜 주세요."
-
   deploy-report:
     name: Deploy report-api (api.ohsangplay.com/report)
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    needs: deploy-ohsangplay
+    needs: test
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -88,8 +49,6 @@ jobs:
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       # 리포트 사이트 비밀번호
       REPORT_KEY: ${{ secrets.REPORT_KEY }}
-      # 주식 리포트 비밀번호 (ohsangplay-api와 같은 값)
-      STOCK_KEY: ${{ secrets.STOCK_KEY }}
       # 앱별 기록 비밀번호 (각 앱 저장소의 STATS_KEY와 같은 값). 앱을 늘리면 여기와 아래 목록에 추가.
       KEY_DANGGU: ${{ secrets.KEY_DANGGU }}
       # 로그인 허용 메일을 받을 주소 (Cloudflare Email Routing에서 인증한 주소)
@@ -105,7 +64,7 @@ jobs:
       - run: npx wrangler deploy
       - name: Set secrets
         run: |
-          for name in REPORT_KEY STOCK_KEY KEY_DANGGU LOGIN_EMAIL; do
+          for name in REPORT_KEY KEY_DANGGU LOGIN_EMAIL; do
             val="${!name}"
             if [ -n "$val" ]; then printf '%s' "$val" | npx wrangler secret put "$name"; else echo "::warning::$name Secret이 없어요"; fi
           done

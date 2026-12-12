@@ -1,12 +1,13 @@
 /**
  * 리포트 서버 (api.ohsangplay.com/report).
- * 데이터 원본은 각 서버(앱 서버, 오상플레이 공용 서버의 주식 리포트)에 있다. 이 서버는
+ * 데이터 원본은 각 서버(앱 서버, 홈페이지 서버의 주식 리포트)에 있다. 이 서버는
  *   1) 비밀번호 하나로 각 서버의 데이터를 받아서 리포트 사이트에 보여 주고
  *   2) 매일 새벽 4시(한국 시간)에 백업을 받아 둔다. 앱 서버가 안 되면 백업으로 보여 준다.
  */
 import { BackupStore, type SnapItem } from './backup';
 import { AuthStore, sha256 } from './auth';
 import { approvePage, approveSubmit, authStore, loginStatus, requestLogin } from './login';
+import { exportStocks, linkPoll, linkRequest, linkStatus, restoreStocks, stockRoute, unlink, type StockRow } from './site';
 import { APPS, findApp, type AppDef } from './apps';
 import { HttpError, json, readJson } from './http';
 import { withoutPrefix } from './routing';
@@ -28,13 +29,11 @@ export interface Env {
   PUBLIC_API?: string;
   /** 1이면 메일 대신 로그에 링크를 남긴다 (내 컴퓨터에서 시험할 때) */
   MAIL_DEV?: string;
-  /** 오상플레이 공용 서버 ohsangplay-api (서비스 바인딩, 주식 리포트 원본) */
-  STOCK?: Fetcher;
+  /** 홈페이지 서버 ohsangplay-site-api (서비스 바인딩, 주식 리포트 원본 kind=stock) */
+  SITE?: Fetcher;
   ALLOWED_ORIGINS?: string;
   /** 비상용·프로그램용 비밀번호 (화면은 메일 허용 로그인) */
   REPORT_KEY?: string;
-  /** 주식 리포트 비밀번호 (ohsangplay-api의 STOCK_KEY와 같은 값) */
-  STOCK_KEY?: string;
   /** 앱 서버(서비스 바인딩)와 앱별 기록 비밀번호(KEY_*)는 apps.ts 목록대로 들어온다 */
   [name: string]: unknown;
 }
@@ -51,7 +50,7 @@ function corsHeaders(request: Request, env: Env): Record<string, string> {
   if (!origin || !isAllowedOrigin(origin, env)) return {};
   return {
     'Access-Control-Allow-Origin': origin,
-    'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
@@ -115,31 +114,6 @@ async function appStats(env: Env, id: string, url: URL, now: number): Promise<Re
   }
 }
 
-// ---------- 주식 리포트 중계 (ohsangplay-api) ----------
-async function stockFetch(env: Env, path: string, init: RequestInit = {}): Promise<Response> {
-  if (!env.STOCK || !env.STOCK_KEY) throw new HttpError(503, '주식 리포트 서버(ohsangplay.com)가 아직 연결되지 않았어요');
-  const headers = new Headers(init.headers);
-  headers.set('Authorization', `Bearer ${env.STOCK_KEY}`);
-  let r: Response;
-  try {
-    r = await env.STOCK.fetch(`https://stock${path}`, { ...init, headers });
-  } catch {
-    throw new HttpError(502, '주식 리포트 서버에 연결하지 못했어요');
-  }
-  if (r.status === 401) throw new HttpError(502, '주식 리포트 서버 비밀번호가 맞지 않아요');
-  return r;
-}
-
-async function proxyStock(request: Request, env: Env, url: URL): Promise<Response> {
-  const init: RequestInit = { method: request.method };
-  if (request.method === 'POST' || request.method === 'PUT') {
-    init.body = await request.text();
-    init.headers = { 'Content-Type': 'application/json' };
-  }
-  const r = await stockFetch(env, url.pathname + url.search, init);
-  return new Response(r.body, { status: r.status, headers: { 'Content-Type': r.headers.get('Content-Type') ?? 'application/json; charset=utf-8' } });
-}
-
 // ---------- 백업 ----------
 export interface RunResult { source: string; ok: boolean; msg: string }
 
@@ -158,13 +132,11 @@ export async function runBackup(env: Env, now = Date.now()): Promise<RunResult[]
       results.push({ source: app.id, ok: false, msg: err instanceof Error ? err.message : String(err) });
     }
   }
-  if (env.STOCK && env.STOCK_KEY) {
+  if ((await authStore(env).getLink()).token) {
     try {
-      const r = await stockFetch(env, '/api/stocks/export');
-      if (!r.ok) throw new Error(`주식 리포트 서버가 응답하지 않아요 (${r.status})`);
-      const j = (await r.json()) as { items: SnapItem[] };
-      await store.saveStockSnap(kstDay(now), j.items, now);
-      results.push({ source: 'stocks', ok: true, msg: `리포트 ${j.items.length}개 저장` });
+      const items = await exportStocks(env);
+      await store.saveStockSnap(kstDay(now), items as unknown as SnapItem[], now);
+      results.push({ source: 'stocks', ok: true, msg: `리포트 ${items.length}개 저장` });
     } catch (err) {
       results.push({ source: 'stocks', ok: false, msg: err instanceof Error ? err.message : String(err) });
     }
@@ -214,14 +186,17 @@ async function route(request: Request, env: Env): Promise<Response> {
   const st = /^GET \/api\/apps\/([a-z0-9-]+)\/stats$/.exec(key);
   if (st) return appStats(env, st[1], url, now);
 
-  if (path === '/api/stocks' || path.startsWith('/api/stocks/')) {
-    if (path === '/api/stocks/import') throw new HttpError(404, '없는 주소예요'); // 복원은 백업 메뉴로만
-    return proxyStock(request, env, url);
-  }
+  if (path === '/api/stocks' || path.startsWith('/api/stocks/')) return stockRoute(request, env, url, path);
+
+  // 홈페이지 서버 연결 (메일 승인 토큰)
+  if (key === 'GET /api/site-link') return linkStatus(env, now);
+  if (key === 'POST /api/site-link') return linkRequest(env, now);
+  if (key === 'POST /api/site-link/poll') return linkPoll(env, now);
+  if (key === 'DELETE /api/site-link') return unlink(env);
 
   if (key === 'GET /api/backups') {
     const s = await backup(env).summary();
-    return json({ ...s, appsReady: APPS.filter((a) => appReady(env, a)).map((a) => a.id), stockReady: !!(env.STOCK && env.STOCK_KEY) });
+    return json({ ...s, appsReady: APPS.filter((a) => appReady(env, a)).map((a) => a.id), stockReady: !!(await authStore(env).getLink()).token });
   }
   if (key === 'POST /api/backups/run') return json({ results: await runBackup(env, now) });
   const ba = /^GET \/api\/backups\/apps\/([a-z0-9-]+)$/.exec(key);
@@ -236,15 +211,7 @@ async function route(request: Request, env: Env): Promise<Response> {
     if (!snap) throw new HttpError(404, '그날 백업이 없어요');
     if (bs[1] === 'GET' && !bs[3]) return download(snap, `stocks-backup-${snap.day}.json`);
     if (bs[1] === 'POST' && bs[3]) {
-      const body = await readJson(request);
-      const r = await stockFetch(env, '/api/stocks/import', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ items: snap.items, replace: body.replace === true }),
-      });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok) throw new HttpError(502, (j as { error?: string }).error ?? `복원하지 못했어요 (${r.status})`);
-      return json(j);
+      return json({ ok: true, count: await restoreStocks(env, snap.items as unknown as StockRow[]) });
     }
   }
   throw new HttpError(404, '없는 주소예요');
