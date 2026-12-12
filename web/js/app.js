@@ -350,7 +350,7 @@
         return `<div class="b-row"><span class="app-icon sm" aria-hidden="true">${a.icon || '📱'}</span><div class="meta"><b>${esc(a.name)}</b><span class="note">${b ? `${fmt(b.days)}일치 · ${shortDay(b.first)} ~ ${shortDay(b.last)} · 저장 ${timeText(b.saved)}` : ready ? '아직 백업 전이에요' : '앱 서버가 연결되지 않았어요'}</span></div>${b ? `<button class="btn sm" type="button" data-dl-app="${a.id}">내려받기</button>` : ''}</div>`;
       }).join('');
       const snapRows = j.snaps.length ? j.snaps.slice(0, 14).map(sn => `<div class="b-row"><div class="meta"><b>${dayLabel(sn.day)}</b><span class="note">리포트 ${fmt(sn.count)}개 · 저장 ${timeText(sn.saved)}</span></div><button class="btn sm" type="button" data-dl-snap="${sn.day}">내려받기</button><button class="btn sm" type="button" data-restore="${sn.day}">복원</button></div>`).join('')
-        : `<p class="empty">${j.stockReady ? '아직 백업 전이에요' : '주식 서버가 연결되지 않았어요'}</p>`;
+        : `<p class="empty">${j.stockReady ? '아직 백업 전이에요' : '주식 리포트 서버(ohsangplay.com)가 연결되지 않았어요'}</p>`;
       const runRows = j.runs.length ? j.runs.map(r => `<div class="b-run"><span class="${r.ok ? 'ok' : 'bad'}" aria-label="${r.ok ? '성공' : '실패'}">${r.ok ? '✓' : '✕'}</span><span>${timeText(r.at)}</span><b>${esc(SRC_NAME(r.source))}</b><span class="note">${esc(r.msg)}</span></div>`).join('') : '<p class="empty">아직 실행 기록이 없어요</p>';
       $('#bOut').innerHTML = `
         <div class="grid">

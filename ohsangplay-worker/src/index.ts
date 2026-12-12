@@ -1,11 +1,11 @@
 /**
- * 주식 분석 리포트 서버 (api.ohsangplay.com/stock).
- * 리포트를 저장하는 곳은 여기 하나. 리포트 사이트는 리포트 서버(report-api)를 거쳐서 쓴다.
- * 모든 요청은 STOCK_KEY 비밀번호가 필요하다 (리포트 서버, 아침 브리핑 자동 올리기 등).
+ * 오상플레이 공용 서버 (ohsangplay.com/api).
+ * 지금은 주식 분석 리포트를 저장한다. 리포트 사이트는 리포트 서버(report-api)를 거쳐서 쓴다.
+ * 주식 리포트 요청은 STOCK_KEY 비밀번호가 필요하다 (리포트 서버, 아침 브리핑 자동 올리기 등).
+ * 나중에 홈페이지에 필요한 기능이 생기면 여기에 경로를 늘린다.
  */
 import { StockStore } from './store';
 import { HttpError, json, readJson } from './http';
-import { withoutPrefix } from './routing';
 import { kstDay, parseBackupItem, parseReport, parseTickers, type ReportInput } from './validate';
 
 export { StockStore };
@@ -89,7 +89,6 @@ async function route(request: Request, env: Env): Promise<Response> {
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
-    request = withoutPrefix(request);
     let response: Response;
     try {
       response = await route(request, env);

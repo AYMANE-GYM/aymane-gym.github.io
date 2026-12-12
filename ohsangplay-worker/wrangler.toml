@@ -1,0 +1,20 @@
+name = "ohsangplay-api"
+main = "src/index.ts"
+compatibility_date = "2026-10-01"
+
+# 오상플레이 공용 서버: https://ohsangplay.com/api/…
+# 지금은 주식 분석 리포트 저장소. 리포트 사이트는 리포트 서버(report-api)가 서비스 바인딩으로 불러서 쓴다.
+# 이 주소로 바로 부르려면 Cloudflare DNS에서 ohsangplay.com 레코드가 프록시(주황 구름)여야 한다.
+routes = [
+  { pattern = "ohsangplay.com/api/*", zone_name = "ohsangplay.com" },
+]
+workers_dev = true
+
+# 주식 리포트 저장소: 하나만 쓴다 (무료 플랜은 SQLite 기반 클래스)
+[[durable_objects.bindings]]
+name = "STORE"
+class_name = "StockStore"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["StockStore"]

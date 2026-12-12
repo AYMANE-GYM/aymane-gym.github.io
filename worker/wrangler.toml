@@ -21,10 +21,10 @@ new_sqlite_classes = ["BackupStore"]
 [triggers]
 crons = ["0 19 * * *"]
 
-# 주식 서버 (stock-worker 폴더). 비밀번호는 secret STOCK_KEY (주식 서버와 같은 값)
+# 오상플레이 공용 서버 (ohsangplay-worker 폴더, 주식 리포트 원본). 비밀번호는 secret STOCK_KEY (같은 값)
 [[services]]
 binding = "STOCK"
-service = "stock-api"
+service = "ohsangplay-api"
 
 # 앱 서버 연결 (같은 Cloudflare 계정의 Worker를 바로 부른다). 앱을 늘리면 여기도 추가.
 # 앱별 기록 비밀번호는 secret KEY_<앱>으로 넣는다 (앱 서버의 STATS_KEY와 같은 값).

@@ -10,8 +10,10 @@
     - 주식 리포트: 전체를 하루 한 벌, 최근 90벌.
   - 앱 서버가 응답하지 않으면 앱 분석 화면에 백업을 대신 보여 준다.
   - 백업 화면에서 지금 백업, JSON 내려받기, 주식 리포트 복원(지금 있는 것은 두고 백업 내용으로 되살리기).
-- `stock-worker/` — **주식 서버** `stock-api` (api.ohsangplay.com/stock). 주식 리포트 원본을 저장한다 (Durable Object SQLite).
-  - 모든 요청에 `STOCK_KEY`가 필요하다. 아침 브리핑을 자동으로 올릴 때도 여기에 바로 보내면 된다.
+- `ohsangplay-worker/` — **오상플레이 공용 서버** `ohsangplay-api` (ohsangplay.com/api). 주식 리포트 원본을 저장한다 (Durable Object SQLite).
+  - 주식 리포트 요청에는 `STOCK_KEY`가 필요하다. 아침 브리핑을 자동으로 올릴 때도 여기에 바로 보내면 된다.
+  - `ohsangplay.com/api/…`로 바로 부르려면 Cloudflare DNS의 ohsangplay.com 레코드가 프록시(주황 구름)여야 한다. 리포트 서버는 서비스 바인딩이라 DNS와 상관없다.
+  - 나중에 홈페이지에 필요한 기능이 생기면 여기에 경로를 늘린다.
 - 앱 서버(예: 당구 `danggu-api`)는 지금처럼 자기 기록을 자기가 갖는다. 리포트 서버는 읽기만 한다.
 
 ## 저장소 Secrets
@@ -20,10 +22,10 @@
 |---|---|
 | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | 다른 앱 저장소와 같은 값 |
 | `REPORT_KEY` | 리포트 사이트 비밀번호 |
-| `STOCK_KEY` | 주식 서버 비밀번호 (두 서버에 같이 들어간다) |
+| `STOCK_KEY` | 주식 리포트 비밀번호 (공용 서버와 리포트 서버에 같이 들어간다) |
 | `KEY_DANGGU` | 오늘도 당구 저장소의 `STATS_KEY`와 같은 값 |
 
-배포 순서: 주식 서버 → 리포트 서버 (workflow가 알아서 한다).
+배포 순서: 오상플레이 공용 서버 → 리포트 서버 (workflow가 알아서 한다).
 
 ## 리포트 서버 API (모두 `Authorization: Bearer <REPORT_KEY>`)
 
@@ -42,7 +44,7 @@
 | `PUT /api/stocks/:id` | 고치기 (보낸 칸만) |
 | `DELETE /api/stocks/:id` | 지우기 |
 
-`/api/stocks…`는 리포트 서버가 주식 서버로 그대로 넘긴다. 주식 서버에 바로 보낼 때는 `https://api.ohsangplay.com/stock/api/stocks…`에 `Bearer <STOCK_KEY>`. 주식 서버에만 `GET /api/stocks/export`(전체), `POST /api/stocks/import`(복원)가 더 있다.
+`/api/stocks…`는 리포트 서버가 공용 서버로 그대로 넘긴다. 공용 서버에 바로 보낼 때는 `https://ohsangplay.com/api/stocks…`에 `Bearer <STOCK_KEY>`. 공용 서버에만 `GET /api/stocks/export`(전체), `POST /api/stocks/import`(복원)가 더 있다.
 
 - `day`: `2026-12-11` (없으면 오늘, 한국 시간) · `tickers`: `"SPYM, QQQM"` 또는 배열 · `mood`: `up`/`flat`/`down`/`""` · `body`: 마크다운
 
@@ -64,7 +66,7 @@
 ## 내 컴퓨터에서 보기
 
 ```
-cd stock-worker && printf 'STOCK_KEY=s\n' > .dev.vars && npx wrangler dev --port 8789
+cd ohsangplay-worker && printf 'STOCK_KEY=s\n' > .dev.vars && npx wrangler dev --port 8789
 cd worker && printf 'REPORT_KEY=test\nSTOCK_KEY=s\n' > .dev.vars && npx wrangler dev --port 8787 --test-scheduled
 cd web && python3 -m http.server 8080
 # http://127.0.0.1:8080/?api=http://127.0.0.1:8787/report

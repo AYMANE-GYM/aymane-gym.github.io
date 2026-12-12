@@ -2,7 +2,7 @@ import { DurableObject } from 'cloudflare:workers';
 import type { Env } from './index';
 import { isEmptyDay, mergeDays, type DayData, type StatsData } from './days';
 
-/** 주식 리포트 한 개 (모양은 주식 서버가 정한다) */
+/** 주식 리포트 한 개 (모양은 주식 리포트 서버가 정한다) */
 export type SnapItem = Record<string, string | number | boolean | null | string[]>;
 
 const KEEP_STOCK_SNAPS = 90;

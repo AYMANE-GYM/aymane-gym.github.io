@@ -1,6 +1,6 @@
 /**
  * 리포트 서버 (api.ohsangplay.com/report).
- * 데이터 원본은 각 서버(앱 서버, 주식 서버)에 있다. 이 서버는
+ * 데이터 원본은 각 서버(앱 서버, 오상플레이 공용 서버의 주식 리포트)에 있다. 이 서버는
  *   1) 비밀번호 하나로 각 서버의 데이터를 받아서 리포트 사이트에 보여 주고
  *   2) 매일 새벽 4시(한국 시간)에 백업을 받아 둔다. 앱 서버가 안 되면 백업으로 보여 준다.
  */
@@ -14,12 +14,12 @@ export { BackupStore };
 
 export interface Env {
   BACKUP: DurableObjectNamespace<BackupStore>;
-  /** 주식 서버 (서비스 바인딩) */
+  /** 오상플레이 공용 서버 ohsangplay-api (서비스 바인딩, 주식 리포트 원본) */
   STOCK?: Fetcher;
   ALLOWED_ORIGINS?: string;
   /** 리포트 사이트 비밀번호 */
   REPORT_KEY?: string;
-  /** 주식 서버 비밀번호 (주식 서버의 STOCK_KEY와 같은 값) */
+  /** 주식 리포트 비밀번호 (ohsangplay-api의 STOCK_KEY와 같은 값) */
   STOCK_KEY?: string;
   /** 앱 서버(서비스 바인딩)와 앱별 기록 비밀번호(KEY_*)는 apps.ts 목록대로 들어온다 */
   [name: string]: unknown;
@@ -93,18 +93,18 @@ async function appStats(env: Env, id: string, url: URL, now: number): Promise<Re
   }
 }
 
-// ---------- 주식 서버 중계 ----------
+// ---------- 주식 리포트 중계 (ohsangplay-api) ----------
 async function stockFetch(env: Env, path: string, init: RequestInit = {}): Promise<Response> {
-  if (!env.STOCK || !env.STOCK_KEY) throw new HttpError(503, '주식 서버가 아직 연결되지 않았어요');
+  if (!env.STOCK || !env.STOCK_KEY) throw new HttpError(503, '주식 리포트 서버(ohsangplay.com)가 아직 연결되지 않았어요');
   const headers = new Headers(init.headers);
   headers.set('Authorization', `Bearer ${env.STOCK_KEY}`);
   let r: Response;
   try {
     r = await env.STOCK.fetch(`https://stock${path}`, { ...init, headers });
   } catch {
-    throw new HttpError(502, '주식 서버에 연결하지 못했어요');
+    throw new HttpError(502, '주식 리포트 서버에 연결하지 못했어요');
   }
-  if (r.status === 401) throw new HttpError(502, '주식 서버 비밀번호가 맞지 않아요');
+  if (r.status === 401) throw new HttpError(502, '주식 리포트 서버 비밀번호가 맞지 않아요');
   return r;
 }
 
@@ -139,7 +139,7 @@ export async function runBackup(env: Env, now = Date.now()): Promise<RunResult[]
   if (env.STOCK && env.STOCK_KEY) {
     try {
       const r = await stockFetch(env, '/api/stocks/export');
-      if (!r.ok) throw new Error(`주식 서버가 응답하지 않아요 (${r.status})`);
+      if (!r.ok) throw new Error(`주식 리포트 서버가 응답하지 않아요 (${r.status})`);
       const j = (await r.json()) as { items: SnapItem[] };
       await store.saveStockSnap(kstDay(now), j.items, now);
       results.push({ source: 'stocks', ok: true, msg: `리포트 ${j.items.length}개 저장` });

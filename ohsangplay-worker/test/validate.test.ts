@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { kstDay, parseReport, parseTickers } from '../src/validate';
-import { stripPathPrefix } from '../src/routing';
 import { HttpError } from '../src/http';
 
 const NOW = Date.UTC(2026, 11, 10, 22, 0); // 한국 2026-12-11 07:00
@@ -27,10 +26,8 @@ describe('리포트 입력 검사', () => {
   it('본문 길이 제한', () => {
     expect(() => parseReport({ title: 'a', body: 'x'.repeat(60_001) }, NOW)).toThrow('본문');
   });
-  it('한국 날짜·경로', () => {
+  it('한국 날짜', () => {
     expect(kstDay(Date.UTC(2026, 11, 1, 15, 0))).toBe('2026-12-02');
-    expect(stripPathPrefix('/stock/api/stocks')).toBe('/api/stocks');
-    expect(stripPathPrefix('/api/health')).toBe('/api/health');
   });
 });
 
