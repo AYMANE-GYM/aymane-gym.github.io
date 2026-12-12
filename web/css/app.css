@@ -261,3 +261,9 @@ pre.json{font-family:var(--mono);font-size:12.5px;background:var(--panel-2);padd
 .md th,.md td{border:1px solid var(--line);padding:6px 10px;white-space:normal}
 .md th{background:var(--panel-2);color:var(--fg)}
 code{font-family:var(--mono);font-size:.92em}
+
+/* 리포트 카테고리 */
+.cats .chip b{font-weight:700;opacity:.7;margin-left:2px}
+.chip.sm{padding:4px 9px;font-size:12.5px}
+.kind{font-size:12px;font-weight:800;padding:2px 8px;border-radius:6px;background:var(--accent-soft);color:var(--accent)}
+a.chip{text-decoration:none}

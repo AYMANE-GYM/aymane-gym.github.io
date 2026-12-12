@@ -36,6 +36,18 @@ export class AuthStore extends DurableObject<Env> {
     this.sql.exec(`CREATE TABLE IF NOT EXISTS site_link (id INTEGER PRIMARY KEY CHECK (id = 1), token TEXT, expires_at TEXT, scopes TEXT,
       req_id TEXT, req_poll TEXT, req_code TEXT, req_expires INTEGER)`);
     this.sql.exec('INSERT OR IGNORE INTO site_link (id) VALUES (1)');
+    // 리포트 카테고리 이름 (홈페이지 서버의 kind → 화면에 보일 이름)
+    this.sql.exec('CREATE TABLE IF NOT EXISTS report_kinds (kind TEXT PRIMARY KEY, label TEXT NOT NULL, updated INTEGER NOT NULL)');
+  }
+
+  async kindLabels(): Promise<Record<string, string>> {
+    const out: Record<string, string> = {};
+    for (const r of this.sql.exec('SELECT kind, label FROM report_kinds').toArray()) out[String(r.kind)] = String(r.label);
+    return out;
+  }
+  async setKindLabel(kind: string, label: string, now: number): Promise<void> {
+    if (label) this.sql.exec('INSERT INTO report_kinds (kind, label, updated) VALUES (?, ?, ?) ON CONFLICT (kind) DO UPDATE SET label = excluded.label, updated = excluded.updated', kind, label, now);
+    else this.sql.exec('DELETE FROM report_kinds WHERE kind = ?', kind);
   }
 
   async getLink(): Promise<SiteLink> {

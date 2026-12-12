@@ -7,7 +7,7 @@
 import { BackupStore, type SnapItem } from './backup';
 import { AuthStore, sha256 } from './auth';
 import { approvePage, approveSubmit, authStore, loginStatus, requestLogin } from './login';
-import { exportStocks, linkPoll, linkRequest, linkStatus, restoreStocks, stockRoute, unlink, type StockRow } from './site';
+import { exportReports, linkPoll, linkRequest, linkStatus, listKinds, reportRoute, restoreReports, setKindLabel, unlink, type ReportRow } from './site';
 import { APPS, findApp, type AppDef } from './apps';
 import { HttpError, json, readJson } from './http';
 import { withoutPrefix } from './routing';
@@ -29,7 +29,7 @@ export interface Env {
   PUBLIC_API?: string;
   /** 1이면 메일 대신 로그에 링크를 남긴다 (내 컴퓨터에서 시험할 때) */
   MAIL_DEV?: string;
-  /** 홈페이지 서버 ohsangplay-site-api (서비스 바인딩, 주식 리포트 원본 kind=stock) */
+  /** 홈페이지 서버 ohsangplay-site-api (서비스 바인딩, 리포트 원본. kind=카테고리) */
   SITE?: Fetcher;
   ALLOWED_ORIGINS?: string;
   /** 비상용·프로그램용 비밀번호 (화면은 메일 허용 로그인) */
@@ -134,9 +134,10 @@ export async function runBackup(env: Env, now = Date.now()): Promise<RunResult[]
   }
   if ((await authStore(env).getLink()).token) {
     try {
-      const items = await exportStocks(env);
+      const items = await exportReports(env);
       await store.saveStockSnap(kstDay(now), items as unknown as SnapItem[], now);
-      results.push({ source: 'stocks', ok: true, msg: `리포트 ${items.length}개 저장` });
+      const kinds = new Set(items.map((x) => x.kind)).size;
+      results.push({ source: 'stocks', ok: true, msg: `리포트 ${items.length}개 저장 (카테고리 ${kinds}개)` });
     } catch (err) {
       results.push({ source: 'stocks', ok: false, msg: err instanceof Error ? err.message : String(err) });
     }
@@ -186,7 +187,10 @@ async function route(request: Request, env: Env): Promise<Response> {
   const st = /^GET \/api\/apps\/([a-z0-9-]+)\/stats$/.exec(key);
   if (st) return appStats(env, st[1], url, now);
 
-  if (path === '/api/stocks' || path.startsWith('/api/stocks/')) return stockRoute(request, env, url, path);
+  if (key === 'GET /api/reports') return listKinds(env);
+  const kl = /^PUT \/api\/report-kinds\/([^/]+)$/.exec(key);
+  if (kl) return setKindLabel(request, env, decodeURIComponent(kl[1]), now);
+  if (path.startsWith('/api/reports/')) return reportRoute(request, env, url, path);
 
   // 홈페이지 서버 연결 (메일 승인 토큰)
   if (key === 'GET /api/site-link') return linkStatus(env, now);
@@ -209,9 +213,9 @@ async function route(request: Request, env: Env): Promise<Response> {
   if (bs) {
     const snap = await backup(env).getStockSnap(bs[2]);
     if (!snap) throw new HttpError(404, '그날 백업이 없어요');
-    if (bs[1] === 'GET' && !bs[3]) return download(snap, `stocks-backup-${snap.day}.json`);
+    if (bs[1] === 'GET' && !bs[3]) return download(snap, `reports-backup-${snap.day}.json`);
     if (bs[1] === 'POST' && bs[3]) {
-      return json({ ok: true, count: await restoreStocks(env, snap.items as unknown as StockRow[]) });
+      return json({ ok: true, count: await restoreReports(env, snap.items as unknown as Partial<ReportRow>[]) });
     }
   }
   throw new HttpError(404, '없는 주소예요');

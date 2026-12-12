@@ -1,6 +1,6 @@
 /**
  * 홈페이지 서버(ohsangplay-site-api, api.ohsangplay.com/site) 연결.
- * 주식 리포트 원본은 그 서버의 reports(kind=stock, key=YYYY-MM-DD)에 있다.
+ * 리포트 원본은 그 서버의 reports에 있다. kind가 카테고리(예: stock=주식), key는 보통 날짜(YYYY-MM-DD).
  * 그 서버는 미리 나눠 준 비밀번호 대신 "메일 승인 토큰"을 쓴다:
  *   리포트 서버가 /site/auth/request → 주인 메일에서 확인 코드를 보고 [허용] → /site/auth/token으로 토큰을 받아 보관 (최대 90일)
  * 토큰이 끝나면 백업 화면에서 다시 연결하면 된다.
@@ -10,7 +10,6 @@ import { HttpError, json } from './http';
 import { authStore } from './login';
 
 const SITE = 'https://api.ohsangplay.com/site';
-export const STOCK_KIND = 'stock';
 
 async function raw(env: Env, path: string, init: RequestInit = {}): Promise<Response> {
   if (!env.SITE) throw new HttpError(503, '홈페이지 서버가 아직 연결되지 않았어요');
@@ -25,13 +24,13 @@ async function raw(env: Env, path: string, init: RequestInit = {}): Promise<Resp
 /** 토큰을 붙여 부른다. 토큰이 끝났으면 지우고 다시 연결하라고 알려 준다. */
 export async function siteFetch(env: Env, path: string, init: RequestInit = {}): Promise<Response> {
   const link = await authStore(env).getLink();
-  if (!link.token) throw new HttpError(503, '주식 리포트가 아직 연결되지 않았어요. 백업 화면에서 연결해 주세요');
+  if (!link.token) throw new HttpError(503, '리포트가 아직 연결되지 않았어요. 백업 화면에서 연결해 주세요');
   const headers = new Headers(init.headers);
   headers.set('Authorization', `Bearer ${link.token}`);
   const r = await raw(env, path, { ...init, headers });
   if (r.status === 401) {
     await authStore(env).clearLinkToken();
-    throw new HttpError(503, '주식 리포트 연결이 끝났어요. 백업 화면에서 다시 연결해 주세요');
+    throw new HttpError(503, '리포트 연결이 끝났어요. 백업 화면에서 다시 연결해 주세요');
   }
   return r;
 }
@@ -84,60 +83,90 @@ export async function unlink(env: Env): Promise<Response> {
   return json({ ok: true });
 }
 
-// ---------- 주식 리포트 ----------
+// ---------- 리포트 (카테고리 = 홈페이지 서버의 kind) ----------
 const KEY_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
+export const KIND_RE = /^[A-Za-z0-9_.-]{1,64}$/;
+const DEFAULT_LABELS: Record<string, string> = { stock: '주식' };
 
-export async function stockRoute(request: Request, env: Env, url: URL, path: string): Promise<Response> {
-  const m = /^\/api\/stocks(?:\/([^/]+))?$/.exec(path);
+/** 카테고리 목록 (리포트 수·최근 수정 + 화면 이름) */
+export async function listKinds(env: Env): Promise<Response> {
+  const r = await siteFetch(env, '/reports');
+  if (!r.ok) return pass(r);
+  const j = (await r.json()) as { kinds: { kind: string; count: number; updated_at: string }[] };
+  const labels = { ...DEFAULT_LABELS, ...(await authStore(env).kindLabels()) };
+  const kinds = j.kinds.map((k) => ({ ...k, label: labels[k.kind] || k.kind }));
+  // 리포트가 아직 없는 카테고리도 이름을 정해 뒀으면 보여 준다
+  for (const [kind, label] of Object.entries(labels)) if (!kinds.some((k) => k.kind === kind) && kind !== 'stock') kinds.push({ kind, label, count: 0, updated_at: '' });
+  return json({ kinds });
+}
+
+export async function setKindLabel(request: Request, env: Env, kind: string, now: number): Promise<Response> {
+  if (!KIND_RE.test(kind)) throw new HttpError(400, '카테고리 영문 이름은 영문·숫자·_.- 로 64자까지예요');
+  const body = (await request.json().catch(() => ({}))) as { label?: unknown };
+  const label = typeof body.label === 'string' ? body.label.trim().slice(0, 30) : '';
+  await authStore(env).setKindLabel(kind, label, now);
+  return json({ ok: true, kind, label });
+}
+
+export async function reportRoute(request: Request, env: Env, url: URL, path: string): Promise<Response> {
+  const m = /^\/api\/reports\/([^/]+)(?:\/([^/]+))?$/.exec(path);
   if (!m) throw new HttpError(404, '없는 주소예요');
-  const key = m[1] ? decodeURIComponent(m[1]) : null;
-  const base = `/reports/${STOCK_KIND}`;
+  const kind = decodeURIComponent(m[1]);
+  const key = m[2] ? decodeURIComponent(m[2]) : null;
+  if (!KIND_RE.test(kind)) throw new HttpError(400, '카테고리 이름이 올바르지 않아요');
+  const base = `/reports/${encodeURIComponent(kind)}`;
   if (!key) {
     if (request.method !== 'GET') throw new HttpError(405, '지원하지 않는 요청이에요');
     const qs = new URLSearchParams({ data: '1', limit: String(Math.min(50, Math.max(1, Number(url.searchParams.get('limit')) || 20))) });
     for (const k of ['before', 'prefix']) { const v = url.searchParams.get(k); if (v) qs.set(k, v); }
     return pass(await siteFetch(env, `${base}?${qs}`));
   }
-  if (!KEY_RE.test(key)) throw new HttpError(400, '리포트 키가 올바르지 않아요');
+  if (!KEY_RE.test(key)) throw new HttpError(400, '리포트 키는 영문·숫자·_.:- 로 128자까지예요 (예: 2026-12-12)');
   const k = encodeURIComponent(key);
   if (request.method === 'GET' || request.method === 'DELETE') return pass(await siteFetch(env, `${base}/${k}`, { method: request.method }));
   if (request.method === 'PATCH' || request.method === 'PUT') {
-    // 새로 만들 때(?new=1)는 같은 날짜가 있으면 덮어쓰지 않는다
+    // 새로 만들 때(?new=1)는 같은 키가 있으면 덮어쓰지 않는다
     if (request.method === 'PUT' && url.searchParams.get('new') === '1') {
       const ex = await siteFetch(env, `${base}/${k}`);
-      if (ex.ok) throw new HttpError(409, '이 날짜 리포트가 이미 있어요. 그 리포트를 고쳐 주세요');
+      if (ex.ok) throw new HttpError(409, '이 카테고리에 같은 날짜(키) 리포트가 이미 있어요. 그 리포트를 고쳐 주세요');
     }
     return pass(await siteFetch(env, `${base}/${k}`, { method: request.method, headers: { 'Content-Type': 'application/json' }, body: await request.text() }));
   }
   throw new HttpError(405, '지원하지 않는 요청이에요');
 }
 
-export interface StockRow { key: string; data: unknown; created_at: string; updated_at: string }
+export interface ReportRow { kind: string; key: string; data: unknown; created_at: string; updated_at: string }
 
-/** 백업용: 전부 */
-export async function exportStocks(env: Env): Promise<StockRow[]> {
-  const out: StockRow[] = [];
-  let before: string | null = null;
-  for (let i = 0; i < 200; i++) {
-    const qs = new URLSearchParams({ data: '1', limit: '50' });
-    if (before) qs.set('before', before);
-    const r = await siteFetch(env, `/reports/${STOCK_KIND}?${qs}`);
-    if (!r.ok) throw new Error(`홈페이지 서버가 응답하지 않아요 (${r.status})`);
-    const j = (await r.json()) as { items: StockRow[]; next_before: string | null };
-    out.push(...j.items.map((x) => ({ key: x.key, data: x.data, created_at: x.created_at, updated_at: x.updated_at })));
-    if (!j.next_before) break;
-    before = j.next_before;
+/** 백업용: 모든 카테고리의 리포트 전부 */
+export async function exportReports(env: Env): Promise<ReportRow[]> {
+  const kr = await siteFetch(env, '/reports');
+  if (!kr.ok) throw new Error(`홈페이지 서버가 응답하지 않아요 (${kr.status})`);
+  const { kinds } = (await kr.json()) as { kinds: { kind: string }[] };
+  const out: ReportRow[] = [];
+  for (const { kind } of kinds) {
+    let before: string | null = null;
+    for (let i = 0; i < 200; i++) {
+      const qs = new URLSearchParams({ data: '1', limit: '50' });
+      if (before) qs.set('before', before);
+      const r = await siteFetch(env, `/reports/${encodeURIComponent(kind)}?${qs}`);
+      if (!r.ok) throw new Error(`홈페이지 서버가 응답하지 않아요 (${r.status})`);
+      const j = (await r.json()) as { items: ReportRow[]; next_before: string | null };
+      out.push(...j.items.map((x) => ({ kind, key: x.key, data: x.data, created_at: x.created_at, updated_at: x.updated_at })));
+      if (!j.next_before) break;
+      before = j.next_before;
+    }
   }
   return out;
 }
 
-/** 복원: 백업에 있는 리포트를 그 내용으로 덮어쓴다 (백업 뒤에 새로 만든 리포트는 그대로) */
-export async function restoreStocks(env: Env, items: StockRow[]): Promise<number> {
+/** 복원: 백업에 있는 리포트를 그 내용으로 덮어쓴다 (백업 뒤에 새로 만든 리포트는 그대로). 예전 백업은 kind가 없어서 주식으로 본다. */
+export async function restoreReports(env: Env, items: Partial<ReportRow>[]): Promise<number> {
   let n = 0;
   for (const it of items) {
-    if (!KEY_RE.test(it.key)) continue;
-    const r = await siteFetch(env, `/reports/${STOCK_KIND}/${encodeURIComponent(it.key)}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(it.data) });
-    if (!r.ok) throw new HttpError(502, `${it.key} 복원 실패 (${r.status})`);
+    const kind = it.kind || 'stock';
+    if (!it.key || !KEY_RE.test(it.key) || !KIND_RE.test(kind)) continue;
+    const r = await siteFetch(env, `/reports/${encodeURIComponent(kind)}/${encodeURIComponent(it.key)}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(it.data) });
+    if (!r.ok) throw new HttpError(502, `${kind}/${it.key} 복원 실패 (${r.status})`);
     n++;
   }
   return n;

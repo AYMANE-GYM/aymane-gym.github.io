@@ -144,13 +144,13 @@
       <div class="page-head"><div><h1>오늘의 리포트</h1><div class="sub">${dayLabel(today)} · 한국 시간</div></div></div>
       <div class="sec-title"><h2>앱</h2><a href="#/apps">모두 보기</a></div>
       <div class="app-list" id="homeApps">${STATS_APPS.map(a => appCard(a)).join('') || '<div class="card empty">분석이 들어간 앱이 아직 없어요</div>'}</div>
-      <div class="sec-title"><h2>최근 주식 리포트</h2><a href="#/stocks">모두 보기</a></div>
+      <div class="sec-title"><h2>최근 리포트</h2><a href="#/reports">모두 보기</a></div>
       <div class="rep-list" id="homeStocks"><div class="loading">불러오는 중…</div></div>
-      <a class="card app-card" href="#/backups"><span class="app-icon" aria-hidden="true">🗄️</span><span class="meta"><span class="name">백업</span><span class="stat">매일 새벽 4시 · 앱 기록과 주식 리포트</span></span><span class="chev" aria-hidden="true">›</span></a>`;
+      <a class="card app-card" href="#/backups"><span class="app-icon" aria-hidden="true">🗄️</span><span class="meta"><span class="name">백업</span><span class="stat">매일 새벽 4시 · 앱 기록과 리포트</span></span><span class="chev" aria-hidden="true">›</span></a>`;
     const appsP = fillAppCards(view);
     try {
-      const j = await api('/api/stocks?limit=3');
-      $('#homeStocks').innerHTML = j.items.length ? j.items.map(repCard).join('') : '<div class="card"><p class="empty">아직 리포트가 없어요.</p><a class="btn primary sm" href="#/stocks/new">첫 리포트 쓰기</a></div>';
+      const items = (await recentAll(3)).slice(0, 4);
+      $('#homeStocks').innerHTML = items.length ? items.map(x => repCard(x, true)).join('') : '<div class="card"><p class="empty">아직 리포트가 없어요.</p><a class="btn primary sm" href="#/report-new">첫 리포트 쓰기</a></div>';
     } catch (e) { if (e instanceof AuthError) throw e; $('#homeStocks').innerHTML = stockError(e.message); }
     await appsP;
   }
@@ -227,26 +227,38 @@
     await load();
   }
 
-  // ---------- 화면: 주식 리포트 ----------
-  // 원본은 홈페이지 서버(api.ohsangplay.com/site)의 reports(kind=stock, key=날짜). 내용(data)은 자유로운 JSON이라
-  // 자주 쓰는 칸(title·summary·본문·종목·흐름)만 골라 보여 주고 나머지는 표·목록으로 그대로 보여 준다.
+  // ---------- 화면: 리포트 (카테고리별) ----------
+  // 원본은 홈페이지 서버(api.ohsangplay.com/site)의 reports. kind = 카테고리(예: stock=주식), key = 보통 날짜.
+  // 내용(data)은 자유로운 JSON이라 자주 쓰는 칸(title·summary·본문·태그·흐름)만 골라 보여 주고 나머지는 표·목록으로 보여 준다.
   const isDayKey = k => /^\d{4}-\d{2}-\d{2}$/.test(k);
   const keyLabel = k => isDayKey(k) ? dayLabel(k) : k;
   const BODY_KEYS = ['body', 'markdown', 'content', 'analysis', 'report', 'text', 'note', 'notes'];
-  const KNOWN = new Set(['title', 'summary', 'mood', 'tickers', ...BODY_KEYS]);
-  function norm(row) {
+  const KNOWN = new Set(['title', 'summary', 'mood', 'tickers', 'tags', ...BODY_KEYS]);
+  const KIND_RE = /^[A-Za-z0-9_.-]{1,64}$/;
+  let kindsCache = null; // [{kind,label,count,updated_at}]
+  async function loadKinds(force) {
+    if (!force && kindsCache) return kindsCache;
+    const j = await api('/api/reports'); kindsCache = j.kinds; return kindsCache;
+  }
+  const kindLabel = k => ((kindsCache || []).find(x => x.kind === k) || {}).label || (k === 'stock' ? '주식' : k);
+  const rHref = (kind, key, edit) => `#/reports/${encodeURIComponent(kind)}${key ? `/${encodeURIComponent(key)}` : ''}${edit ? '/edit' : ''}`;
+
+  function norm(row, kind) {
     const d = row.data && typeof row.data === 'object' && !Array.isArray(row.data) ? row.data : { value: row.data };
     const bodyKey = BODY_KEYS.find(k => typeof d[k] === 'string' && d[k].trim()) || null;
-    let tickers = Array.isArray(d.tickers) ? d.tickers.map(String) : typeof d.tickers === 'string' ? d.tickers.split(/[,\s]+/).filter(Boolean) : [];
-    if (!tickers.length) for (const arrKey of ['items', 'stocks', 'holdings', 'positions', 'watchlist']) {
-      if (Array.isArray(d[arrKey])) { tickers = d[arrKey].map(x => x && typeof x === 'object' ? (x.ticker || x.symbol || x.name || x.code) : null).filter(Boolean).map(String); if (tickers.length) break; }
+    const asList = v => Array.isArray(v) ? v.map(String) : typeof v === 'string' ? v.split(/[,\s]+/).filter(Boolean) : null;
+    const tagKey = d.tickers != null ? 'tickers' : d.tags != null ? 'tags' : ((kind || row.kind) === 'stock' ? 'tickers' : 'tags');
+    let tags = asList(d.tickers) || asList(d.tags) || [];
+    let derived = false;
+    if (!tags.length) for (const arrKey of ['items', 'stocks', 'holdings', 'positions', 'watchlist']) {
+      if (Array.isArray(d[arrKey])) { tags = d[arrKey].map(x => x && typeof x === 'object' ? (x.ticker || x.symbol || x.name || x.code) : null).filter(Boolean).map(String); if (tags.length) { derived = true; break; } }
     }
     const extra = {}; for (const [k, v] of Object.entries(d)) if (!KNOWN.has(k)) extra[k] = v;
     return {
-      key: row.key, data: d, created: row.created_at, updated: row.updated_at,
+      kind: kind || row.kind, key: row.key, data: d, created: row.created_at, updated: row.updated_at,
       title: typeof d.title === 'string' && d.title.trim() ? d.title : `${keyLabel(row.key)} 리포트`,
       summary: typeof d.summary === 'string' ? d.summary : '',
-      mood: MOOD[d.mood] ? d.mood : '', tickers: [...new Set(tickers)].slice(0, 12),
+      mood: MOOD[d.mood] ? d.mood : '', tags: [...new Set(tags)].slice(0, 12), tagKey, tagsDerived: derived,
       bodyKey, body: bodyKey ? d[bodyKey] : '', extra,
     };
   }
@@ -271,77 +283,100 @@
   /** 남은 칸: 짧은 값은 한 카드에 모으고, 표·목록은 칸마다 따로 */
   function extraSections(extra) {
     const simple = {}, big = [];
-    for (const [k, v] of Object.entries(extra)) (v && typeof v === 'object' ? big : null)?.push([k, v]) ?? (simple[k] = v);
+    for (const [k, v] of Object.entries(extra)) { if (v && typeof v === 'object') big.push([k, v]); else simple[k] = v; }
     return (Object.keys(simple).length ? `<section class="card"><h2>세부 내용</h2>${renderValue(simple)}</section>` : '')
       + big.map(([k, v]) => `<section class="card"><h2>${esc(prettyKey(k))}</h2>${renderValue(v, 1)}</section>`).join('');
   }
   const linkHint = msg => /연결/.test(msg) ? `<a class="btn primary sm" href="#/backups">백업 화면에서 연결하기</a>` : '';
   const stockError = msg => `<div class="card"><p class="err">${esc(msg)}</p>${linkHint(msg)}</div>`;
 
-  function repCard(row) {
+  function repCard(row, showKind) {
     const r = norm(row);
-    return `<a class="card rep" href="#/stocks/${encodeURIComponent(r.key)}">
-      <div class="top-l"><span>${esc(keyLabel(r.key))}</span>${moodBadge(r.mood)}</div>
+    return `<a class="card rep" href="${rHref(r.kind, r.key)}">
+      <div class="top-l">${showKind ? `<span class="kind">${esc(kindLabel(r.kind))}</span>` : ''}<span>${esc(keyLabel(r.key))}</span>${moodBadge(r.mood)}</div>
       <h3>${esc(r.title)}</h3>${r.summary ? `<p>${esc(r.summary)}</p>` : ''}
-      ${r.tickers.length ? `<div class="tags">${r.tickers.map(t => `<span class="tag">${esc(t)}</span>`).join('')}</div>` : ''}</a>`;
+      ${r.tags.length ? `<div class="tags">${r.tags.map(t => `<span class="tag">${esc(t)}</span>`).join('')}</div>` : ''}</a>`;
   }
-  const stockState = { q: '', ticker: '' };
-  async function pageStocks() {
+  /** 모든 카테고리에서 최근 것 (카테고리마다 첫 쪽만 받아 합친다) */
+  async function recentAll(perKind) {
+    const kinds = (await loadKinds()).filter(k => k.count > 0);
+    const lists = await Promise.all(kinds.map(k => api(`/api/reports/${encodeURIComponent(k.kind)}?limit=${perKind}`).then(j => j.items.map(x => ({ ...x, kind: k.kind })), () => [])));
+    return lists.flat().sort((x, y) => (y.key > x.key ? 1 : y.key < x.key ? -1 : 0) || String(y.updated_at).localeCompare(String(x.updated_at)));
+  }
+
+  const listState = { q: '', tag: '' };
+  async function pageReports(kind) {
     view.innerHTML = `
-      <div class="page-head"><div><h1>주식 리포트</h1><div class="sub" id="cnt">&nbsp;</div></div><div class="head-actions"><a class="btn primary" href="#/stocks/new">＋ 새 리포트</a></div></div>
-      <form class="search" id="sForm" role="search"><input class="input" id="q" type="search" placeholder="불러온 리포트에서 찾기" value="${esc(stockState.q)}" enterkeyhint="search" aria-label="검색"></form>
-      <div class="chips" id="tickers"></div>
+      <div class="page-head"><div><h1>리포트</h1><div class="sub" id="cnt">&nbsp;</div></div>
+        <div style="display:flex;gap:8px">${kind ? '<button class="btn sm" type="button" id="renameKind">이름 바꾸기</button>' : ''}<div class="head-actions"><a class="btn primary" href="#/report-new${kind ? `/${encodeURIComponent(kind)}` : ''}">＋ 새 리포트</a></div></div></div>
+      <div class="chips cats" id="cats"></div>
+      <form class="search" id="sForm" role="search"><input class="input" id="q" type="search" placeholder="불러온 리포트에서 찾기" value="${esc(listState.q)}" enterkeyhint="search" aria-label="검색"></form>
+      <div class="chips" id="tagChips"></div>
       <div class="rep-list" id="list"><div class="loading">불러오는 중…</div></div>
       <div class="more"><button class="btn" type="button" id="more" hidden>더 보기</button></div>
-      <a class="fab" href="#/stocks/new" aria-label="새 리포트">＋</a>`;
+      <a class="fab" href="#/report-new${kind ? `/${encodeURIComponent(kind)}` : ''}" aria-label="새 리포트">＋</a>`;
+    let kinds; try { kinds = await loadKinds(true); } catch (e) { if (e instanceof AuthError) return route(); $('#list').innerHTML = stockError(e.message); $('#cnt').textContent = ''; return; }
+    if (!view.contains($('#list'))) return;
+    const total = kinds.reduce((s, k) => s + k.count, 0);
+    $('#cats').innerHTML = [`<a class="chip ${!kind ? 'on' : ''}" href="#/reports">전체 <b>${fmt(total)}</b></a>`, ...kinds.map(k => `<a class="chip ${kind === k.kind ? 'on' : ''}" href="${rHref(k.kind)}">${esc(k.label)} <b>${fmt(k.count)}</b></a>`)].join('');
     let rows = [], next = null;
     const render = () => {
-      const q = stockState.q.toLowerCase();
-      const all = rows.map(norm);
-      const tick = [...new Set(all.flatMap(r => r.tickers))].sort();
-      $('#tickers').innerHTML = tick.length ? ['', ...tick].map(t => `<button type="button" class="chip ${stockState.ticker === t ? 'on' : ''}" data-t="${esc(t)}">${t ? esc(t) : '전체'}</button>`).join('') : '';
+      const q = listState.q.toLowerCase();
+      const all = rows.map(x => norm(x));
+      const tags = [...new Set(all.flatMap(r => r.tags))].sort();
+      $('#tagChips').innerHTML = tags.length ? ['', ...tags].map(t => `<button type="button" class="chip sm ${listState.tag === t ? 'on' : ''}" data-t="${esc(t)}">${t ? esc(t) : '모든 태그'}</button>`).join('') : '';
       const shown = rows.filter((row, i) => { const r = all[i];
-        return (!stockState.ticker || r.tickers.includes(stockState.ticker)) && (!q || `${r.title} ${r.summary} ${r.body} ${r.tickers.join(' ')} ${r.key}`.toLowerCase().includes(q)); });
-      $('#cnt').textContent = `${fmt(shown.length)}개${next ? ' (더 있어요)' : ''}`;
-      $('#list').innerHTML = shown.length ? shown.map(repCard).join('') : `<div class="card"><p class="empty">${q || stockState.ticker ? '찾는 리포트가 없어요.' : '아직 리포트가 없어요.'}</p></div>`;
+        return (!listState.tag || r.tags.includes(listState.tag)) && (!q || `${r.title} ${r.summary} ${r.body} ${r.tags.join(' ')} ${r.key} ${kindLabel(r.kind)}`.toLowerCase().includes(q)); });
+      $('#cnt').textContent = `${kind ? `${kindLabel(kind)} · ` : ''}${fmt(shown.length)}개${next ? ' (더 있어요)' : ''}`;
+      $('#list').innerHTML = shown.length ? shown.map(x => repCard(x, !kind)).join('') : `<div class="card"><p class="empty">${q || listState.tag ? '찾는 리포트가 없어요.' : '아직 리포트가 없어요.'}</p></div>`;
       $('#more').hidden = !next;
     };
     const load = async more => {
-      const qs = new URLSearchParams({ limit: '30' }); if (more && next) qs.set('before', next);
-      let j; try { j = await api(`/api/stocks?${qs}`); } catch (e) { if (e instanceof AuthError) return route(); $('#list').innerHTML = stockError(e.message); $('#cnt').textContent = ''; return; }
-      if (!view.contains($('#list'))) return;
-      rows = more ? rows.concat(j.items) : j.items; next = j.next_before; render();
+      try {
+        if (kind) {
+          const qs = new URLSearchParams({ limit: '30' }); if (more && next) qs.set('before', next);
+          const j = await api(`/api/reports/${encodeURIComponent(kind)}?${qs}`);
+          const items = j.items.map(x => ({ ...x, kind }));
+          rows = more ? rows.concat(items) : items; next = j.next_before;
+        } else { rows = await recentAll(20); next = null; }
+      } catch (e) { if (e instanceof AuthError) return route(); $('#list').innerHTML = stockError(e.message); return; }
+      if (view.contains($('#list'))) render();
     };
-    $('#q').addEventListener('input', () => { stockState.q = $('#q').value.trim(); if (rows.length) render(); });
+    $('#q').addEventListener('input', () => { listState.q = $('#q').value.trim(); if (rows.length) render(); });
     $('#sForm').addEventListener('submit', e => { e.preventDefault(); $('#q').blur(); });
-    $('#tickers').addEventListener('click', e => { const b = e.target.closest('[data-t]'); if (!b) return; stockState.ticker = b.dataset.t; render(); });
+    $('#tagChips').addEventListener('click', e => { const b = e.target.closest('[data-t]'); if (!b) return; listState.tag = b.dataset.t; render(); });
     $('#more').addEventListener('click', () => load(true));
+    if (kind) $('#renameKind').addEventListener('click', async () => {
+      const v = prompt(`'${kind}' 카테고리를 화면에서 뭐라고 부를까요?`, kindLabel(kind)); if (v == null) return;
+      try { await api(`/api/report-kinds/${encodeURIComponent(kind)}`, { method: 'PUT', body: { label: v.trim() } }); toast('이름을 바꿨어요'); kindsCache = null; route(); } catch (e) { toast(e.message); }
+    });
     await load(false);
   }
 
   const renderMd = s => window.DOMPurify && window.marked ? DOMPurify.sanitize(marked.parse(s || '', { gfm: true, breaks: true })) : `<p>${esc(s).replace(/\n/g, '<br>')}</p>`;
 
-  async function pageStock(key) {
+  async function pageReport(kind, key) {
     loading();
-    let row; try { row = await api(`/api/stocks/${encodeURIComponent(key)}`); } catch (e) { if (e instanceof AuthError) return route(); view.innerHTML = `<a class="back" href="#/stocks">‹ 주식 리포트</a>${stockError(e.message)}`; return; }
-    const r = norm(row);
+    let row; try { [row] = await Promise.all([api(`/api/reports/${encodeURIComponent(kind)}/${encodeURIComponent(key)}`), loadKinds().catch(() => null)]); }
+    catch (e) { if (e instanceof AuthError) return route(); view.innerHTML = `<a class="back" href="${rHref(kind)}">‹ 리포트</a>${stockError(e.message)}`; return; }
+    const r = norm(row, kind);
     const extraKeys = Object.keys(r.extra);
     view.innerHTML = `
-      <div><a class="back" href="#/stocks">‹ 주식 리포트</a>
-      <div class="meta-line"><span>${esc(keyLabel(r.key))}</span>${moodBadge(r.mood)}</div>
+      <div><a class="back" href="${rHref(kind)}">‹ ${esc(kindLabel(kind))}</a>
+      <div class="meta-line"><a class="kind" href="${rHref(kind)}">${esc(kindLabel(kind))}</a><span>${esc(keyLabel(r.key))}</span>${moodBadge(r.mood)}</div>
       <div class="page-head" style="margin-top:4px"><h1>${esc(r.title)}</h1>
-        <div style="display:flex;gap:8px"><a class="btn sm" href="#/stocks/${encodeURIComponent(r.key)}/edit">수정</a><button class="btn sm danger" type="button" id="del">삭제</button></div></div>
-      ${r.tickers.length ? `<div class="tags">${r.tickers.map(t => `<a class="tag" href="#/stocks" data-t="${esc(t)}">${esc(t)}</a>`).join('')}</div>` : ''}</div>
+        <div style="display:flex;gap:8px"><a class="btn sm" href="${rHref(kind, r.key, true)}">수정</a><button class="btn sm danger" type="button" id="del">삭제</button></div></div>
+      ${r.tags.length ? `<div class="tags">${r.tags.map(t => `<a class="tag" href="${rHref(kind)}" data-t="${esc(t)}">${esc(t)}</a>`).join('')}</div>` : ''}</div>
       ${r.summary ? `<div class="summary-box">${esc(r.summary)}</div>` : ''}
       ${r.body ? `<article class="card md">${renderMd(r.body)}</article>` : ''}
       ${extraSections(r.extra)}
       ${!r.body && !extraKeys.length ? '<div class="card"><p class="empty">내용이 없어요.</p></div>' : ''}
       <details class="card"><summary>원본 JSON</summary><pre class="json">${esc(JSON.stringify(r.data, null, 2))}</pre></details>
       <p class="note">작성 ${new Date(r.created).toLocaleString('ko-KR')}${r.updated !== r.created ? ` · 수정 ${new Date(r.updated).toLocaleString('ko-KR')}` : ''}</p>`;
-    $$('.tags [data-t]').forEach(a => a.addEventListener('click', () => { stockState.ticker = a.dataset.t; stockState.q = ''; }));
+    $$('.tags [data-t]').forEach(a => a.addEventListener('click', () => { listState.tag = a.dataset.t; listState.q = ''; }));
     $('#del').addEventListener('click', async () => {
       if (!confirm(`"${r.title}" 리포트를 지울까요? 되돌릴 수 없어요.\n(백업이 있으면 백업 화면에서 복원할 수 있어요)`)) return;
-      try { await api(`/api/stocks/${encodeURIComponent(r.key)}`, { method: 'DELETE' }); toast('지웠어요'); location.hash = '#/stocks'; }
+      try { await api(`/api/reports/${encodeURIComponent(kind)}/${encodeURIComponent(r.key)}`, { method: 'DELETE' }); toast('지웠어요'); kindsCache = null; location.hash = rHref(kind); }
       catch (e) { if (e instanceof AuthError) return route(); toast(e.message); }
     });
   }
@@ -361,21 +396,29 @@
   const isDark = () => window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches;
   const isNarrow = () => window.innerWidth < 760;
 
-  async function pageEdit(key) {
-    let r = { key: kstToday(), title: '', summary: '', tickers: [], mood: '', body: '', bodyKey: null, data: {}, extra: {} };
-    if (key) { loading(); try { r = norm(await api(`/api/stocks/${encodeURIComponent(key)}`)); } catch (e) { if (e instanceof AuthError) return route(); view.innerHTML = stockError(e.message); return; }
+  async function pageEdit(kind, key) {
+    let kinds = []; try { kinds = await loadKinds(); } catch (e) { if (e instanceof AuthError) return route(); view.innerHTML = stockError(e.message); return; }
+    let r = { kind: kind || (kinds[0] || {}).kind || 'stock', key: kstToday(), title: '', summary: '', tags: [], tagKey: null, mood: '', body: '', bodyKey: null, data: {}, extra: {} };
+    if (key) { loading(); try { r = norm(await api(`/api/reports/${encodeURIComponent(kind)}/${encodeURIComponent(key)}`), kind); } catch (e) { if (e instanceof AuthError) return route(); view.innerHTML = stockError(e.message); return; }
       if (!r.data.title) r.title = ''; }
-    const back = key ? `#/stocks/${encodeURIComponent(key)}` : '#/stocks';
+    const back = key ? rHref(kind, key) : rHref(kind || '');
+    const kindOpts = [...new Set([...kinds.map(k => k.kind), r.kind])].map(k => `<option value="${esc(k)}" ${k === r.kind ? 'selected' : ''}>${esc(kindLabel(k))}${kindLabel(k) !== k ? ` (${esc(k)})` : ''}</option>`).join('');
     view.innerHTML = `
-      <div><a class="back" href="${back}">‹ ${key ? '리포트' : '주식 리포트'}</a><div class="page-head"><h1>${key ? '리포트 수정' : '새 리포트'}</h1></div></div>
+      <div><a class="back" href="${back}">‹ ${key ? '리포트' : '리포트 목록'}</a><div class="page-head"><h1>${key ? '리포트 수정' : '새 리포트'}</h1></div></div>
       <form class="card" id="ef" novalidate style="display:flex;flex-direction:column;gap:14px">
         <div class="row2">
-          <label class="field"><span>날짜 ${key ? '<small>(바꿀 수 없어요)</small>' : ''}</span><input class="input" type="${key && !isDayKey(r.key) ? 'text' : 'date'}" name="day" value="${esc(r.key)}" ${key ? 'disabled' : 'required'}></label>
-          <label class="field fm"><span>종목 <small>쉼표로 나눠요</small></span><input class="input" name="tickers" value="${esc(r.tickers.join(', '))}" placeholder="SPYM, QQQM, CPNG" autocapitalize="characters" autocomplete="off"></label>
+          <label class="field"><span>카테고리 ${key ? '<small>(바꿀 수 없어요)</small>' : ''}</span>
+            <select class="select" name="kind" ${key ? 'disabled' : ''}>${kindOpts}${key ? '' : '<option value="__new">＋ 새 카테고리 만들기</option>'}</select></label>
+          <label class="field"><span>날짜 (키) ${key ? '<small>(바꿀 수 없어요)</small>' : '<small>날짜로 쓰면 날짜순으로 정렬돼요</small>'}</span><input class="input" name="day" value="${esc(r.key)}" ${key ? 'disabled' : ''} placeholder="2026-12-12" autocomplete="off"></label>
         </div>
-        <label class="field fm"><span>제목</span><input class="input" name="title" value="${esc(r.title)}" maxlength="200" placeholder="예: 12월 12일 아침 브리핑 정리"></label>
-        <div class="field fm"><span>흐름</span><div class="seg" role="radiogroup" aria-label="흐름">${[['', '없음'], ['up', '상승'], ['flat', '보합'], ['down', '하락']].map(([v, l]) => `<label><input type="radio" name="mood" value="${v}" ${r.mood === v ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div></div>
-        <label class="field fm"><span>한 줄 요약</span><input class="input" name="summary" value="${esc(r.summary)}" maxlength="400" placeholder="오늘 꼭 알아야 할 한 가지"></label>
+        <div class="row2" id="newKind" hidden>
+          <label class="field"><span>새 카테고리 이름</span><input class="input" name="kindLabel" maxlength="30" placeholder="예: 앱 운영, 주간 회고"></label>
+          <label class="field"><span>영문 이름 <small>주소에 쓰여요 · 영문·숫자·_.-</small></span><input class="input" name="kindSlug" maxlength="64" placeholder="예: ops, weekly" autocapitalize="off" autocomplete="off"></label>
+        </div>
+        <label class="field fm"><span>제목</span><input class="input" name="title" value="${esc(r.title)}" maxlength="200" placeholder="리포트 제목"></label>
+        <label class="field fm"><span>태그 <small>쉼표로 나눠요 (주식은 종목)</small></span><input class="input" name="tags" value="${esc(r.tags.join(', '))}" placeholder="예: SPYM, QQQM" autocomplete="off"></label>
+        <div class="field fm" id="moodField"><span>흐름</span><div class="seg" role="radiogroup" aria-label="흐름">${[['', '없음'], ['up', '상승'], ['flat', '보합'], ['down', '하락']].map(([v, l]) => `<label><input type="radio" name="mood" value="${v}" ${r.mood === v ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div></div>
+        <label class="field fm"><span>한 줄 요약</span><input class="input" name="summary" value="${esc(r.summary)}" maxlength="400" placeholder="꼭 알아야 할 한 가지"></label>
         <div class="field">
           <div class="mode-head"><span class="lbl">내용</span>
             <div class="tabs" role="tablist" aria-label="편집 방식"><button type="button" class="on" data-mode="md" role="tab" aria-selected="true">편집기</button><button type="button" data-mode="json" role="tab" aria-selected="false">JSON</button></div></div>
@@ -384,7 +427,7 @@
           <div id="jsonWrap" hidden>
             <div class="json-bar"><label class="btn sm"><input type="file" id="jsonFile" accept=".json,application/json" hidden>JSON 파일 불러오기</label><button class="btn sm" type="button" id="jsonFmt">줄 맞추기</button></div>
             <textarea class="textarea" id="json" spellcheck="false" aria-label="리포트 JSON"></textarea>
-            <p class="note">리포트 전체를 JSON으로 고쳐요. 표는 <code>"items": [{"ticker": "SPYM", "close": 1}]</code>처럼 객체 배열로 넣으면 보기 화면에서 표로 나와요. <code>title</code>·<code>summary</code>·<code>body</code>(마크다운)·<code>tickers</code>·<code>mood</code>(up/flat/down)는 위 칸과 같은 값이에요.</p>
+            <p class="note">리포트 전체를 JSON으로 고쳐요. 표는 <code>"items": [{"이름": "…", "값": 1}]</code>처럼 객체 배열로 넣으면 보기 화면에서 표로 나와요. <code>title</code>·<code>summary</code>·<code>body</code>(마크다운)·<code>tags</code>(주식은 <code>tickers</code>)·<code>mood</code>(up/flat/down)는 위 칸과 같은 값이에요.</p>
           </div>
         </div>
         <p class="err" id="eerr" hidden></p>
@@ -392,6 +435,12 @@
       </form>`;
     const f = $('#ef'), err = m => { $('#eerr').textContent = m; $('#eerr').hidden = !m; };
     let mode = 'md', editor = null, base = JSON.parse(JSON.stringify(r.data || {})), bodyKey = r.bodyKey || 'body';
+    const curKind = () => key ? r.kind : (f.kind.value === '__new' ? f.kindSlug.value.trim() : f.kind.value);
+    const syncKindUi = () => {
+      $('#newKind').hidden = key || f.kind.value !== '__new';
+      $('#moodField').hidden = mode === 'json' || !(curKind() === 'stock' || r.mood);
+    };
+    f.kind.addEventListener('change', syncKindUi); syncKindUi();
 
     try {
       const Editor = await loadEditorLib();
@@ -405,7 +454,6 @@
           : [['heading', 'bold', 'italic', 'strike'], ['hr', 'quote'], ['ul', 'ol', 'task', 'indent', 'outdent'], ['table', 'link'], ['code', 'codeblock']],
       });
     } catch (e) {
-      // 편집기를 못 불러와도 쓸 수는 있게 그냥 글상자로
       $('#mdEditor').innerHTML = `<textarea class="textarea" id="mdPlain" aria-label="본문">${esc(r.body || '')}</textarea><p class="note">${esc(e.message)} — 마크다운으로 직접 써 주세요.</p>`;
     }
     const getMd = () => editor ? editor.getMarkdown() : ($('#mdPlain') ? $('#mdPlain').value : '');
@@ -415,16 +463,19 @@
     const buildData = () => {
       const d = JSON.parse(JSON.stringify(base));
       const set = (k, v) => { if (v === '' || v == null || (Array.isArray(v) && !v.length)) delete d[k]; else d[k] = v; };
-      set('title', f.title.value.trim()); set('summary', f.summary.value.trim()); set('mood', f.mood.value);
-      const tickers = [...new Set(f.tickers.value.split(/[,\s]+/).map(t => t.trim().toUpperCase()).filter(Boolean))];
-      const derived = !(Array.isArray(base.tickers) || typeof base.tickers === 'string') && tickers.join(',') === r.tickers.join(',');
-      if (!derived) set('tickers', tickers);
+      set('title', f.title.value.trim()); set('summary', f.summary.value.trim());
+      if (!$('#moodField').hidden || d.mood) set('mood', f.mood.value);
+      const ck = curKind();
+      const tags = [...new Set(f.tags.value.split(/[,\s]+/).map(t => t.trim()).filter(Boolean).map(t => ck === 'stock' || r.tagKey === 'tickers' ? t.toUpperCase() : t))];
+      const tagKey = r.tagKey || (ck === 'stock' ? 'tickers' : 'tags');
+      const unchangedDerived = r.tagsDerived && tags.join(',') === r.tags.join(',');
+      if (!unchangedDerived) set(tagKey, tags);
       set(bodyKey, getMd().replace(/\s+$/, ''));
       return d;
     };
     const applyData = d => {
-      base = d; const n = norm({ key: r.key, data: d }); bodyKey = n.bodyKey || 'body'; r = { ...r, tickers: n.tickers };
-      f.title.value = d.title || ''; f.summary.value = n.summary; f.tickers.value = n.tickers.join(', ');
+      base = d; const n = norm({ key: r.key, data: d }, curKind()); bodyKey = n.bodyKey || 'body'; r = { ...r, tags: n.tags, tagKey: n.tagKey, tagsDerived: n.tagsDerived, mood: n.mood };
+      f.title.value = d.title || ''; f.summary.value = n.summary; f.tags.value = n.tags.join(', ');
       $$('input[name=mood]', f).forEach(x => { x.checked = x.value === n.mood; }); setMd(n.body);
     };
     const parseJson = () => {
@@ -440,7 +491,7 @@
       mode = m; err('');
       $$('[data-mode]', f).forEach(x => { x.classList.toggle('on', x.dataset.mode === m); x.setAttribute('aria-selected', x.dataset.mode === m); });
       $('#mdWrap').hidden = m !== 'md'; $('#jsonWrap').hidden = m !== 'json';
-      $$('.fm', f).forEach(x => { x.hidden = m === 'json'; });
+      $$('.fm', f).forEach(x => { x.hidden = m === 'json'; }); syncKindUi();
     };
     $$('[data-mode]', f).forEach(b => b.addEventListener('click', () => setMode(b.dataset.mode)));
     $('#jsonFmt').addEventListener('click', () => { try { $('#json').value = JSON.stringify(parseJson(), null, 2); err(''); } catch (e) { err(e.message); } });
@@ -448,7 +499,10 @@
       const file = e.target.files[0]; e.target.value = ''; if (!file) return;
       if (file.size > 1024 * 1024) return err('1MB까지 올릴 수 있어요');
       let d; try { d = JSON.parse(await file.text()); } catch (x) { return err(`JSON 파일이 아니에요: ${x.message}`); }
-      if (!key && d && typeof d.key === 'string' && isDayKey(d.key)) f.day.value = d.key;
+      if (!key && d && typeof d === 'object') {
+        if (typeof d.key === 'string') f.day.value = d.key;
+        if (typeof d.kind === 'string' && KIND_RE.test(d.kind)) { if ([...f.kind.options].some(o => o.value === d.kind)) f.kind.value = d.kind; else { f.kind.value = '__new'; f.kindSlug.value = d.kind; } syncKindUi(); }
+      }
       if (d && typeof d === 'object' && !Array.isArray(d) && d.data && typeof d.data === 'object' && typeof d.key === 'string') d = d.data;
       $('#json').value = JSON.stringify(d, null, 2);
       try { parseJson(); err(''); toast('파일 내용을 불러왔어요. 확인하고 저장해 주세요'); } catch (x) { err(x.message); }
@@ -456,23 +510,26 @@
 
     f.addEventListener('submit', async e => {
       e.preventDefault(); err('');
-      const day = key ? r.key : f.day.value;
-      if (!key && !isDayKey(day)) return err('날짜를 골라 주세요');
+      const kd = curKind(), day = key ? r.key : f.day.value.trim();
+      if (!key && !KIND_RE.test(kd)) { if (f.kind.value === '__new') f.kindSlug.focus(); return err('카테고리 영문 이름은 영문·숫자·_.- 로 써 주세요'); }
+      if (!key && !/^[A-Za-z0-9_.:-]{1,128}$/.test(day)) return err('날짜(키)는 2026-12-12처럼 영문·숫자·_.:- 로 써 주세요');
       let data; try { data = mode === 'json' ? parseJson() : buildData(); } catch (x) { return err(x.message); }
-      if (!data.title || !String(data.title).trim()) { if (mode === 'md') { f.title.focus(); } return err('제목을 넣어 주세요'); }
+      if (!data.title || !String(data.title).trim()) { if (mode === 'md') f.title.focus(); return err('제목을 넣어 주세요'); }
       $('#save').disabled = true;
       try {
-        if (!key) await api(`/api/stocks/${encodeURIComponent(day)}?new=1`, { method: 'PUT', body: data });
-        else if (mode === 'json') await api(`/api/stocks/${encodeURIComponent(day)}`, { method: 'PUT', body: data });
+        if (!key && f.kind.value === '__new' && f.kindLabel.value.trim()) await api(`/api/report-kinds/${encodeURIComponent(kd)}`, { method: 'PUT', body: { label: f.kindLabel.value.trim() } });
+        const url = `/api/reports/${encodeURIComponent(kd)}/${encodeURIComponent(day)}`;
+        if (!key) await api(`${url}?new=1`, { method: 'PUT', body: data });
+        else if (mode === 'json') await api(url, { method: 'PUT', body: data });
         else {
           // 편집기에서 고친 칸만 합친다 (그 사이 다른 곳에서 바뀐 다른 칸은 건드리지 않게)
-          const patch = {}; for (const k of new Set([...Object.keys(data), 'title', 'summary', 'mood', 'tickers', bodyKey])) {
+          const patch = {}; for (const k of new Set([...Object.keys(data), ...Object.keys(r.data)])) {
             const now = data[k] === undefined ? null : data[k];
             if (JSON.stringify(now) !== JSON.stringify(r.data[k] === undefined ? null : r.data[k])) patch[k] = now;
           }
-          if (Object.keys(patch).length) await api(`/api/stocks/${encodeURIComponent(day)}`, { method: 'PATCH', body: patch });
+          if (Object.keys(patch).length) await api(url, { method: 'PATCH', body: patch });
         }
-        toast('저장했어요'); location.hash = `#/stocks/${encodeURIComponent(day)}`;
+        kindsCache = null; toast('저장했어요'); location.hash = rHref(kd, day);
       } catch (x) {
         if (x instanceof AuthError) return route();
         err(x.message); $('#save').disabled = false;
@@ -482,7 +539,7 @@
   }
 
   // ---------- 화면: 백업 ----------
-  const SRC_NAME = id => id === 'stocks' ? '주식 리포트' : (APPS.find(a => a.id === id) || {}).name || id;
+  const SRC_NAME = id => id === 'stocks' ? '리포트' : (APPS.find(a => a.id === id) || {}).name || id;
   const timeText = ms => ms ? new Date(Number(ms)).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '–';
   async function downloadJson(path, name) {
     const r = await fetch(API + path, { headers: { Authorization: `Bearer ${getKey()}` } });
@@ -507,7 +564,7 @@
       $('#bOut').innerHTML = `
         <div class="grid">
           <section class="card"><h2>앱 기록 <small>날짜별로 계속 보관</small></h2><p class="note">앱 서버가 응답하지 않으면 앱 분석 화면에 이 백업이 대신 나와요.</p>${appRows}</section>
-          <section class="card"><h2>주식 리포트 <small>원본: 홈페이지 서버 · 백업 하루 한 벌, 최근 90일</small></h2>
+          <section class="card"><h2>리포트 <small>원본: 홈페이지 서버 · 모든 카테고리 · 백업 하루 한 벌, 최근 90일</small></h2>
             <div id="siteLink" class="link-box"><span class="note">연결 상태 확인 중…</span></div>
             <p class="note">복원하면 백업에 있는 리포트를 그 내용으로 되돌려요. 백업 뒤에 새로 만든 리포트는 그대로 둬요.</p>${snapRows}</section>
         </div>
@@ -524,7 +581,7 @@
         const left = Math.max(0, Math.round((st.pending.expiresAt - Date.now()) / 1000));
         box.innerHTML = `<div class="wait"><span class="spin" aria-hidden="true"></span><span>메일에서 허용을 기다리는 중 · ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}</span></div>
           <p class="note">메일에 나온 확인 코드가 <b class="code">${esc(st.pending.code || '')}</b> 인지 보고 <b>허용</b>을 눌러 주세요.</p>`;
-        linkTimer = setTimeout(async () => { try { const r = await api('/api/site-link/poll', { method: 'POST', body: {} }); if (r.ended) toast(r.ended === 'denied' ? '메일에서 거절했어요' : '시간이 지났어요. 다시 연결해 주세요'); if (r.connected && !st.connected) toast('주식 리포트를 연결했어요'); showLink(r); } catch (e) { if (!(e instanceof AuthError)) linkTimer = setTimeout(() => showLink(st), 5000); } }, 5000);
+        linkTimer = setTimeout(async () => { try { const r = await api('/api/site-link/poll', { method: 'POST', body: {} }); if (r.ended) toast(r.ended === 'denied' ? '메일에서 거절했어요' : '시간이 지났어요. 다시 연결해 주세요'); if (r.connected && !st.connected) toast('리포트를 연결했어요'); showLink(r); } catch (e) { if (!(e instanceof AuthError)) linkTimer = setTimeout(() => showLink(st), 5000); } }, 5000);
         return;
       }
       if (st.connected) {
@@ -532,7 +589,7 @@
         box.innerHTML = `<div class="b-row" style="border-top:0;padding-top:0"><div class="meta"><b>✓ 연결됨</b><span class="note">${st.expiresAt ? `${new Date(st.expiresAt).toLocaleDateString('ko-KR')}까지 (${days}일 남음)` : ''}${days != null && days <= 14 ? ' · 곧 끝나요, 다시 연결해 주세요' : ''}</span></div>
           <button class="btn sm" type="button" data-link="request">다시 연결</button><button class="btn sm danger" type="button" data-link="unlink">끊기</button></div>`;
       } else {
-        box.innerHTML = `<p class="note">홈페이지 서버에 있는 주식 리포트를 보려면 한 번 연결해야 해요. 누르면 허용 메일이 가고, 허용하면 90일 동안 연결돼요.</p><button class="btn primary sm" type="button" data-link="request">연결하기</button>`;
+        box.innerHTML = `<p class="note">홈페이지 서버에 있는 리포트를 보려면 한 번 연결해야 해요. 누르면 허용 메일이 가고, 허용하면 90일 동안 연결돼요.</p><button class="btn primary sm" type="button" data-link="request">연결하기</button>`;
       }
     };
     const loadLink = async () => { try { showLink(await api('/api/site-link')); } catch (e) { if (e instanceof AuthError) return route(); const b = $('#siteLink'); if (b) b.innerHTML = `<p class="err">${esc(e.message)}</p>`; } };
@@ -546,7 +603,7 @@
       const b = e.target.closest('button'); if (!b) return;
       try {
         if (b.dataset.link === 'request') { b.disabled = true; const r = await api('/api/site-link', { method: 'POST', body: {} }); showLink({ ...(await api('/api/site-link')), pending: r.pending }); return; }
-        if (b.dataset.link === 'unlink') { if (!confirm('주식 리포트 연결을 끊을까요? 다시 보려면 메일로 다시 허용해야 해요.')) return; await api('/api/site-link', { method: 'DELETE' }); toast('연결을 끊었어요'); return loadLink(); }
+        if (b.dataset.link === 'unlink') { if (!confirm('리포트 연결을 끊을까요? 다시 보려면 메일로 다시 허용해야 해요.')) return; await api('/api/site-link', { method: 'DELETE' }); toast('연결을 끊었어요'); return loadLink(); }
         if (b.dataset.revoke) {
           if (!confirm('이 기기를 로그아웃할까요?')) return;
           await api(`/api/sessions/${encodeURIComponent(b.dataset.revoke)}`, { method: 'DELETE' }); toast('로그아웃했어요'); return loadDevices();
@@ -556,9 +613,9 @@
           const r = await api('/api/sessions/revoke-others', { method: 'POST', body: {} }); toast(`${fmt(r.count)}대 로그아웃했어요`); return loadDevices();
         }
         if (b.dataset.dlApp) await downloadJson(`/api/backups/apps/${b.dataset.dlApp}`, `${b.dataset.dlApp}-backup-${kstToday()}.json`);
-        else if (b.dataset.dlSnap) await downloadJson(`/api/backups/stocks/${b.dataset.dlSnap}`, `stocks-backup-${b.dataset.dlSnap}.json`);
+        else if (b.dataset.dlSnap) await downloadJson(`/api/backups/stocks/${b.dataset.dlSnap}`, `reports-backup-${b.dataset.dlSnap}.json`);
         else if (b.dataset.restore) {
-          if (!confirm(`${dayLabel(b.dataset.restore)} 백업으로 주식 리포트를 복원할까요?\n백업에 있는 리포트는 그때 내용으로 되돌아가고, 백업 뒤에 새로 만든 리포트는 그대로 남아요.`)) return;
+          if (!confirm(`${dayLabel(b.dataset.restore)} 백업으로 리포트를 복원할까요?\n백업에 있는 리포트는 그때 내용으로 되돌아가고, 백업 뒤에 새로 만든 리포트는 그대로 남아요.`)) return;
           b.disabled = true;
           const r = await api(`/api/backups/stocks/${b.dataset.restore}/restore`, { method: 'POST', body: { replace: false } });
           toast(`리포트 ${fmt(r.count)}개를 복원했어요`); b.disabled = false;
@@ -656,19 +713,21 @@
     if (!getKey()) return pageLogin();
     const h = location.hash.replace(/^#/, '') || '/';
     const parts = h.split('/').filter(Boolean).map(decodeURIComponent);
-    const tab = parts[0] === 'apps' ? 'apps' : parts[0] === 'stocks' ? 'stocks' : parts[0] === 'backups' ? 'backups' : 'home';
+    // 예전 주소(#/stocks…)는 주식 카테고리로
+    if (parts[0] === 'stocks') { location.replace(parts[1] === 'new' ? '#/report-new/stock' : `#/reports/stock${parts[1] ? `/${encodeURIComponent(parts[1])}` : ''}${parts[2] === 'edit' ? '/edit' : ''}`); return; }
+    const tab = parts[0] === 'apps' ? 'apps' : (parts[0] === 'reports' || parts[0] === 'report-new') ? 'reports' : parts[0] === 'backups' ? 'backups' : 'home';
     showNav(true);
     $$('[data-tab]').forEach(a => a.classList.toggle('on', a.dataset.tab === tab));
-    const titles = { home: '오상플레이 리포트', apps: '앱 분석 · 오상 리포트', stocks: '주식 리포트 · 오상 리포트', backups: '백업 · 오상 리포트' };
+    const titles = { home: '오상플레이 리포트', apps: '앱 분석 · 오상 리포트', reports: '리포트 · 오상 리포트', backups: '백업 · 오상 리포트' };
     document.title = titles[tab];
     window.scrollTo(0, 0);
     try {
       if (parts[0] === 'apps' && parts[1]) await pageApp(parts[1]);
       else if (parts[0] === 'apps') await pageApps();
-      else if (parts[0] === 'stocks' && parts[1] === 'new') await pageEdit();
-      else if (parts[0] === 'stocks' && parts[1] && parts[2] === 'edit') await pageEdit(parts[1]);
-      else if (parts[0] === 'stocks' && parts[1]) await pageStock(parts[1]);
-      else if (parts[0] === 'stocks') await pageStocks();
+      else if (parts[0] === 'report-new') await pageEdit(parts[1] || '');
+      else if (parts[0] === 'reports' && parts[2] && parts[3] === 'edit') await pageEdit(parts[1], parts[2]);
+      else if (parts[0] === 'reports' && parts[2]) await pageReport(parts[1], parts[2]);
+      else if (parts[0] === 'reports') await pageReports(parts[1] || '');
       else if (parts[0] === 'backups') await pageBackups();
       else await pageHome();
     } catch (e) {
